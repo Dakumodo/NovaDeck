@@ -1,0 +1,29 @@
+{
+  "_nota": "Reportes reales capturados de una base Arctis Nova Pro Wireless (2026-09), copiados de test_nova.py de la version Python. Usarlos como fixtures de los tests del parser.",
+  "state_dump": [
+    6, 32, 0, 29, 2, 0, 0, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 10, 0, 2,
+    100, 100, 100, 0, 100, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  ],
+  "state_dump_esperado": {
+    "headphone_raw": 29, "gain": 2, "eq_preset": 0,
+    "eq_bands": [20, 20, 20, 20, 20, 20, 20, 20, 20, 20],
+    "mic_volume": 10, "sidetone": 0, "line_out": 2,
+    "chatmix_game": 100, "chatmix_chat": 100,
+    "stream_main": 100, "stream_aux": 100, "stream_mic": 100
+  },
+  "system_dump": [
+    6, 176, 0, 0, 4, 1, 2, 8, 10, 0, 0, 1, 4, 1, 8, 8, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  ],
+  "system_dump_esperado": {
+    "bt_default": 0, "bt_auto_mute": 0, "bt_status": [4, 1],
+    "headset_battery_raw": 2, "dock_battery_raw": 8,
+    "transparency": 10, "mic_muted": 0, "ambient_mode": 0,
+    "mic_led": 1, "auto_off": 4, "wireless_mode": 1,
+    "headset_link": [8, 8]
+  },
+  "escalera_chatmix": [0, 8, 16, 25, 33, 41, 50, 58, 66, 75, 83, 91, 100],
+  "volumen_auriculares": { "raw_min": 0, "raw_max": 56, "escalones": 57, "invertido": true }
+}

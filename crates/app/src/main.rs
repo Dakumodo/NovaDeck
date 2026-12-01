@@ -1,0 +1,385 @@
+//! NovaDeck (etapa 1b): app de bandeja. Ventana Mezcla y panel rápido conectados al
+//! DAC y al audio reales, con log en la consola.
+//!
+//! - La X oculta la ventana; se sale desde el menú del icono (clic derecho → Salir),
+//!   que hace el cierre limpio: guardar → devolver volúmenes de apps → desactivar modo
+//!   Sonar (doc 02 §6).
+//! - `--oculto`: arranca solo en la bandeja. `--segundos N`: cierre limpio automático.
+//! - Abrir NovaDeck otra vez trae al frente la ventana del que ya corre.
+//!
+//! Hilos: ventanas (aquí vive el [`Core`]: decide y pinta), dispositivo (+ escucha
+//! COL02), audio y guardado. Los hilos de dispositivo y audio dejan sus avisos en un
+//! canal y despiertan la ventana con un [`Waker`]; nada de locks. Ventana y panel
+//! comparten la app (`Rc<RefCell>`, mismo hilo).
+//!
+//! En release no abre consola: el log va a `%APPDATA%\NovaDeck\novadeck.log`.
+
+// Sin consola en release (en debug se deja para ver el log al desarrollar).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio;
+mod core;
+mod instance;
+mod log;
+mod saver;
+
+use std::cell::RefCell;
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use device::{Device, DeviceEvent, HidConnector, Timing};
+use mixer::Channel;
+use protocol::values::ChatMix;
+use store::Store;
+use ui::mezcla::{DacLink, Mezcla, MixCmd, MixState};
+use ui::panel::Panel;
+use ui::{Canvas, Key, Shell, TrayOptions, View, Waker};
+
+use crate::audio::{AppsByChannel, Audio, AudioCmd};
+use crate::core::{Action, Core, Link};
+use crate::saver::Saver;
+
+enum AppMsg {
+    Device(DeviceEvent),
+    Apps(AppsByChannel),
+}
+
+fn main() -> ExitCode {
+    log::init();
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            log::info(format!("ERROR: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::in_appdata()?;
+    log::to_file(store.dir());
+    log::info(format!("NovaDeck {}", env!("CARGO_PKG_VERSION")));
+    let Some(_lock) = instance::acquire(store.dir())? else {
+        if ui::activate_existing() {
+            log::info("NovaDeck ya está corriendo: se trae su ventana al frente.");
+        } else {
+            log::info("NovaDeck ya está corriendo.");
+        }
+        return Ok(());
+    };
+    // Sin archivo de configuración = primer arranque: el perfil adoptará el DAC.
+    let first_run = !store.dir().join(Store::CONFIG_FILE).exists();
+    let config = store.load_config()?;
+    log::info(format!("configuración: {}", store.dir().display()));
+
+    let waker = Waker::new();
+    let shell = Shell::new();
+    let (tx, rx) = mpsc::channel();
+    let saver = Saver::spawn(store.clone())?;
+    saver.save(config.clone()); // deja el archivo creado y normalizado
+    let audio = {
+        let (tx, waker) = (tx.clone(), waker.clone());
+        Audio::spawn(store.clone(), config.rules.clone(), move |apps| {
+            let _ = tx.send(AppMsg::Apps(apps));
+            waker.wake();
+        })?
+    };
+    let device = {
+        let waker = waker.clone();
+        Device::spawn(HidConnector::default(), Timing::default(), move |e| {
+            let _ = tx.send(AppMsg::Device(e));
+            waker.wake();
+        })?
+    };
+
+    // `--segundos N`: cierre limpio automático (pruebas sin interacción).
+    let seconds = std::env::args()
+        .skip_while(|a| a != "--segundos")
+        .nth(1)
+        .map(|s| s.parse::<u64>())
+        .transpose()?;
+    if let Some(s) = seconds {
+        let waker = waker.clone();
+        thread::Builder::new()
+            .name("novadeck-quit".into())
+            .spawn(move || {
+                thread::sleep(Duration::from_secs(s));
+                waker.close();
+            })?;
+        log::info(format!("Cierre limpio automático en {s} s."));
+    }
+    let start_hidden = std::env::args().any(|a| a == "--oculto");
+
+    let app = Rc::new(RefCell::new(App::new(
+        Core::new(config, first_run),
+        rx,
+        Handles {
+            device,
+            audio,
+            saver,
+        },
+        shell.clone(),
+    )));
+    {
+        let mut a = app.borrow_mut();
+        let actions = a.core.startup();
+        a.execute(actions);
+        a.refresh();
+    }
+    let views = ui::run_tray(
+        Window::<false>(app.clone()),
+        Window::<true>(app.clone()),
+        &waker,
+        &shell,
+        TrayOptions { start_hidden },
+    );
+    // Cierre limpio también si las ventanas fallaron.
+    app.borrow_mut().shutdown();
+    views?;
+    Ok(())
+}
+
+/// Mandos de los demás hilos.
+struct Handles {
+    device: Device,
+    audio: Audio,
+    saver: Saver,
+}
+
+/// La app en el hilo de las ventanas: Core + las dos vistas + mandos de los demás hilos.
+struct App {
+    core: Core,
+    mezcla: Mezcla,
+    panel: Panel,
+    rx: Receiver<AppMsg>,
+    apps: AppsByChannel,
+    /// `None` tras el cierre ordenado.
+    handles: Option<Handles>,
+    shell: Shell,
+}
+
+impl App {
+    fn new(core: Core, rx: Receiver<AppMsg>, handles: Handles, shell: Shell) -> Self {
+        Self {
+            core,
+            mezcla: Mezcla::new(MixState::default()),
+            panel: Panel::new(MixState::default()),
+            rx,
+            apps: AppsByChannel::default(),
+            handles: Some(handles),
+            shell,
+        }
+    }
+
+    fn execute(&mut self, actions: Vec<Action>) {
+        for a in actions {
+            match a {
+                Action::Log(msg) => log::info(msg),
+                Action::Notify {
+                    title,
+                    text,
+                    warning,
+                } => self.shell.notify(&title, &text, warning),
+                a => {
+                    let Some(h) = &self.handles else { continue };
+                    match a {
+                        Action::Dac(s) => h.device.write(s),
+                        Action::Mix(m) => h.audio.send(AudioCmd::Mix(m)),
+                        Action::Save => h.saver.save(self.core.config.clone()),
+                        Action::Log(_) | Action::Notify { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lo que muestran las vistas, sacado del Core.
+    fn view_state(&self) -> MixState {
+        let core = &self.core;
+        let p = core.config.active();
+        MixState {
+            dac: match core.link {
+                Link::Searching => DacLink::Searching,
+                Link::Connected => DacLink::Connected,
+            },
+            master: core.dac.map(|d| d.master),
+            chatmix: ChatMix::from_pair(core.mix.chatmix_game, core.mix.chatmix_chat),
+            channels: Channel::ALL.map(|c| p.channel(c)),
+            apps: self.apps.clone(),
+            mic_volume: p.mic_volume,
+            mic_muted: core.dac.map(|d| d.mic_muted),
+            stream_mix: p.stream_mix,
+            headset: core.dac.map(|d| d.headset),
+            profile: p.name.clone(),
+            eq_preset: p.eq_preset,
+        }
+    }
+
+    /// Texto del icono de la bandeja.
+    fn tip(&self) -> String {
+        match (self.core.link, self.core.dac) {
+            (Link::Connected, Some(d)) if d.headset.connected => format!(
+                "NovaDeck · general {} % · auriculares {} %",
+                d.master.percent(),
+                d.headset.headset_battery.percent()
+            ),
+            (Link::Connected, Some(d)) => {
+                format!("NovaDeck · general {} %", d.master.percent())
+            }
+            _ => "NovaDeck · buscando la base".into(),
+        }
+    }
+
+    fn refresh(&mut self) -> bool {
+        let state = self.view_state();
+        self.shell.set_tip(&self.tip());
+        let a = self.mezcla.set_state(state.clone());
+        let b = self.panel.set_state(state);
+        a || b
+    }
+
+    /// Tras una entrada: ejecutar lo que pidió el usuario y repintar si hace falta.
+    fn after_input(&mut self, changed: bool) -> bool {
+        let mut cmds = self.mezcla.take_commands();
+        cmds.extend(self.panel.take_commands());
+        if cmds.is_empty() {
+            return changed;
+        }
+        for cmd in cmds {
+            if cmd == MixCmd::OpenMain {
+                self.shell.show_main();
+                continue;
+            }
+            let actions = self.core.on_ui(cmd);
+            self.execute(actions);
+        }
+        self.refresh() || changed
+    }
+
+    fn wake(&mut self) -> bool {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                AppMsg::Device(e) => {
+                    let actions = self.core.on_device(e);
+                    self.execute(actions);
+                }
+                AppMsg::Apps(apps) => self.apps = apps,
+            }
+        }
+        self.refresh()
+    }
+
+    /// Cierre limpio (una sola vez): guardar → devolver volúmenes → modo Sonar fuera.
+    fn shutdown(&mut self) {
+        let Some(h) = self.handles.take() else {
+            return;
+        };
+        log::info("Cerrando…");
+        h.saver.save(self.core.config.clone());
+        h.saver.finish();
+        h.audio.finish();
+        h.device.shutdown();
+        log::info("Cerrado limpio.");
+    }
+}
+
+/// Una de las dos ventanas sobre la app compartida: `PANEL = false` es la ventana
+/// Mezcla, `true` el panel de la bandeja. Cada llamada toma la app un momento y la
+/// suelta antes de volver (lo que afecta a otras ventanas va encolado por el `Shell`).
+struct Window<const PANEL: bool>(Rc<RefCell<App>>);
+
+impl<const PANEL: bool> Window<PANEL> {
+    /// Ejecuta `f` sobre la vista de esta ventana y luego lo que pidió el usuario.
+    fn input(&self, f: impl FnOnce(&mut dyn View) -> bool) -> bool {
+        let mut app = self.0.borrow_mut();
+        let changed = if PANEL {
+            f(&mut app.panel)
+        } else {
+            f(&mut app.mezcla)
+        };
+        app.after_input(changed)
+    }
+}
+
+impl<const PANEL: bool> View for Window<PANEL> {
+    fn title(&self) -> &str {
+        "NovaDeck"
+    }
+    fn size(&self) -> (f32, f32) {
+        let app = self.0.borrow();
+        if PANEL {
+            app.panel.size()
+        } else {
+            app.mezcla.size()
+        }
+    }
+    fn min_size(&self) -> (f32, f32) {
+        let app = self.0.borrow();
+        if PANEL {
+            app.panel.min_size()
+        } else {
+            app.mezcla.min_size()
+        }
+    }
+    fn zoom(&self, w: f32, h: f32) -> f32 {
+        let app = self.0.borrow();
+        if PANEL {
+            app.panel.zoom(w, h)
+        } else {
+            app.mezcla.zoom(w, h)
+        }
+    }
+    fn resize(&mut self, w: f32, h: f32) {
+        let mut app = self.0.borrow_mut();
+        if PANEL {
+            app.panel.resize(w, h);
+        } else {
+            app.mezcla.resize(w, h);
+        }
+    }
+    fn paint(&mut self, c: &Canvas<'_>, w: f32, h: f32) {
+        let mut app = self.0.borrow_mut();
+        if PANEL {
+            app.panel.paint(c, w, h);
+        } else {
+            app.mezcla.paint(c, w, h);
+        }
+    }
+    fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        self.input(|v| v.mouse_down(x, y))
+    }
+    fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        self.input(|v| v.mouse_move(x, y))
+    }
+    fn mouse_up(&mut self, x: f32, y: f32) -> bool {
+        let r = self.input(|v| v.mouse_up(x, y));
+        // Al soltar, el estado del Core vuelve a mandar en el control arrastrado.
+        self.0.borrow_mut().refresh() || r
+    }
+    fn mouse_leave(&mut self) -> bool {
+        self.input(|v| v.mouse_leave())
+    }
+    fn wheel(&mut self, x: f32, y: f32, n: i32) -> bool {
+        self.input(|v| v.wheel(x, y, n))
+    }
+    fn key(&mut self, k: Key, shift: bool) -> bool {
+        self.input(|v| v.key(k, shift))
+    }
+    fn wake(&mut self) -> bool {
+        self.0.borrow_mut().wake()
+    }
+    fn shown(&mut self) {
+        if PANEL {
+            let mut app = self.0.borrow_mut();
+            app.panel.reset();
+            app.refresh();
+        }
+    }
+    fn end_session(&mut self) {
+        // Windows se apaga: no se vuelve de `run_tray`, hay que cerrar aquí.
+        self.0.borrow_mut().shutdown();
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "novadeck-store"
+description = "Configuración y perfiles en %APPDATA%\\NovaDeck (formato de texto propio, guardado atómico)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "store"
+
+[lints]
+workspace = true
+
+# Sin dependencias externas: formato de texto propio (decisión de Jose, 2026-11-30).
+[dependencies]
+novadeck-protocol.workspace = true
+novadeck-mixer.workspace = true

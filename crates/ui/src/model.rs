@@ -1,0 +1,400 @@
+//! Lo que comparten la pantalla Mezcla y el panel de la bandeja: el estado que se muestra,
+//! las órdenes del usuario y la lógica de los controles (valores, foco, arrastre, teclado
+//! y rueda). Cada vista pone su distribución y su dibujo encima.
+//!
+//! - Entra un [`MixState`] (lo que hay: DAC, perfil, apps).
+//! - Sale lo que pidió el usuario como [`MixCmd`]. La vista aplica el cambio en su copia
+//!   al momento (respuesta inmediata) y quien la usa lo ejecuta y le devuelve el estado.
+//! - Mientras se arrastra un control, el estado que llega no lo pisa (el DAC puede
+//!   devolver valores intermedios con retraso).
+
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+
+use mixer::{Channel, ChannelLevel};
+use protocol::HeadsetStatus;
+use protocol::values::{ChatMix, EqPreset, HeadphoneVolume, MicVolume, StreamMix};
+
+use crate::Key;
+use crate::geom::Pixels;
+use crate::icon::{self, Icon};
+use crate::theme::{AUX, CHAT, Color, GAME, MEDIA};
+use crate::widgets::{CROSSFADER_MAX, chatmix_index, crossfader_key, fader_key, fader_wheel};
+
+/// Estado de la conexión con la base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DacLink {
+    /// Sin base (desenchufada o aún no encontrada).
+    Searching,
+    Connected,
+}
+
+/// Una app en una tira: nombre legible y su icono (si el ejecutable tiene).
+#[derive(Clone, Debug)]
+pub struct AppChip {
+    pub name: String,
+    pub icon: Option<Arc<Pixels>>,
+}
+
+impl AppChip {
+    /// Sin icono: se dibuja la inicial.
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            icon: None,
+        }
+    }
+}
+
+/// Iguales si tienen el mismo nombre y el mismo icono (la misma imagen compartida, sin
+/// comparar píxeles).
+impl PartialEq for AppChip {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && match (&self.icon, &other.icon) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+/// Lo que muestran las vistas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixState {
+    pub dac: DacLink,
+    /// Volumen de los auriculares (la rueda del DAC). `None` sin base.
+    pub master: Option<HeadphoneVolume>,
+    /// Último ChatMix conocido.
+    pub chatmix: ChatMix,
+    /// En el orden de [`Channel::ALL`].
+    pub channels: [ChannelLevel; 4],
+    /// Apps que suenan en cada canal, en el orden de [`Channel::ALL`].
+    pub apps: [Vec<AppChip>; 4],
+    pub mic_volume: MicVolume,
+    /// Botón de mute del headset. `None` = desconocido.
+    pub mic_muted: Option<bool>,
+    pub stream_mix: StreamMix,
+    pub headset: Option<HeadsetStatus>,
+    pub profile: String,
+    pub eq_preset: EqPreset,
+}
+
+impl Default for MixState {
+    fn default() -> Self {
+        Self {
+            dac: DacLink::Searching,
+            master: None,
+            chatmix: ChatMix::CENTER,
+            channels: [ChannelLevel::default(); 4],
+            apps: Default::default(),
+            mic_volume: MicVolume::clamped(10),
+            mic_muted: None,
+            stream_mix: StreamMix::new(100, 100, 100),
+            headset: None,
+            profile: String::new(),
+            eq_preset: EqPreset::clamped(0),
+        }
+    }
+}
+
+/// Lo que pidió el usuario.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixCmd {
+    Master(HeadphoneVolume),
+    Level(Channel, u8),
+    Mute(Channel, bool),
+    ChatMix(ChatMix),
+    Mic(MicVolume),
+    /// Abrir la ventana principal (botón del panel).
+    OpenMain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Control {
+    Master,
+    Fader(usize),
+    Mute(usize),
+    Crossfader,
+    Mic,
+    /// Botón "Abrir NovaDeck" del panel.
+    OpenMain,
+}
+
+impl Control {
+    /// Necesita la base para hacer algo.
+    pub(crate) fn needs_dac(self) -> bool {
+        matches!(self, Self::Master | Self::Crossfader | Self::Mic)
+    }
+}
+
+/// Escalones del volumen de auriculares (raw 0 = el más alto, doc 02 §5.2).
+pub(crate) const MASTER_STEPS: u8 = 56;
+/// Segmentos del medidor del volumen general (2 escalones cada uno).
+pub(crate) const METER_SEGMENTS: u8 = 28;
+
+pub(crate) fn loudness(v: HeadphoneVolume) -> u8 {
+    MASTER_STEPS - v.get()
+}
+
+pub(crate) fn from_loudness(steps: u8) -> HeadphoneVolume {
+    HeadphoneVolume::clamped(MASTER_STEPS - steps.min(MASTER_STEPS))
+}
+
+/// Segmentos encendidos del medidor del general (0 sin base).
+pub(crate) fn meter_lit(state: &MixState) -> u8 {
+    state
+        .master
+        .filter(|_| state.dac == DacLink::Connected)
+        .map_or(0, |v| loudness(v).div_ceil(2))
+}
+
+pub(crate) fn channel_color(c: Channel) -> Color {
+    match c {
+        Channel::Game => GAME,
+        Channel::Chat => CHAT,
+        Channel::Media => MEDIA,
+        Channel::Aux => AUX,
+    }
+}
+
+pub(crate) fn channel_icon(c: Channel) -> &'static Icon {
+    match c {
+        Channel::Game => &icon::GAMEPAD,
+        Channel::Chat => &icon::CHAT,
+        Channel::Media => &icon::MUSIC,
+        Channel::Aux => &icon::PLUG,
+    }
+}
+
+pub(crate) fn channel_name(c: Channel) -> &'static str {
+    match c {
+        Channel::Game => "Game",
+        Channel::Chat => "Chat",
+        Channel::Media => "Media",
+        Channel::Aux => "Aux",
+    }
+}
+
+/// Estado y lógica de los controles, sin distribución ni dibujo.
+pub(crate) struct Model {
+    pub state: MixState,
+    pub focus: Control,
+    pub drag: Option<Control>,
+    pub hover: Option<Control>,
+    /// El anillo de foco solo se ve al usar el teclado (como `:focus-visible`).
+    pub show_focus: bool,
+    cmds: Vec<MixCmd>,
+}
+
+impl Model {
+    pub fn new(state: MixState) -> Self {
+        Self {
+            state,
+            focus: Control::Fader(0),
+            drag: None,
+            hover: None,
+            show_focus: false,
+            cmds: Vec::new(),
+        }
+    }
+
+    /// Estado nuevo desde fuera. Devuelve si cambia lo que se ve. El control que se está
+    /// arrastrando conserva su valor local.
+    pub fn set_state(&mut self, mut new: MixState) -> bool {
+        match self.drag {
+            Some(Control::Master) => new.master = self.state.master.or(new.master),
+            Some(Control::Fader(i)) => new.channels[i].level = self.state.channels[i].level,
+            Some(Control::Crossfader) => new.chatmix = self.state.chatmix,
+            Some(Control::Mic) => new.mic_volume = self.state.mic_volume,
+            _ => {}
+        }
+        if new == self.state {
+            return false;
+        }
+        self.state = new;
+        if !self.enabled(self.focus) {
+            self.focus = Control::Fader(0);
+        }
+        true
+    }
+
+    pub fn take_commands(&mut self) -> Vec<MixCmd> {
+        std::mem::take(&mut self.cmds)
+    }
+
+    pub fn connected(&self) -> bool {
+        self.state.dac == DacLink::Connected
+    }
+
+    pub fn enabled(&self, c: Control) -> bool {
+        !c.needs_dac()
+            || (self.connected() && (c != Control::Master || self.state.master.is_some()))
+    }
+
+    // Cambios de valor: se aplican en la copia local y se encola la orden.
+
+    pub fn set_master(&mut self, steps: u8) -> bool {
+        let Some(cur) = self.state.master else {
+            return false;
+        };
+        let v = from_loudness(steps);
+        if v == cur {
+            return false;
+        }
+        self.state.master = Some(v);
+        self.cmds.push(MixCmd::Master(v));
+        true
+    }
+
+    pub fn set_level(&mut self, i: usize, level: u8) -> bool {
+        let c = &mut self.state.channels[i];
+        if c.level == level {
+            return false;
+        }
+        c.level = level;
+        self.cmds.push(MixCmd::Level(Channel::ALL[i], level));
+        true
+    }
+
+    pub fn toggle_mute(&mut self, i: usize) -> bool {
+        let c = &mut self.state.channels[i];
+        c.muted = !c.muted;
+        self.cmds.push(MixCmd::Mute(Channel::ALL[i], c.muted));
+        true
+    }
+
+    /// Posición 0–24 del crossfader (0 = todo Game, a la izquierda).
+    pub fn pos(&self) -> u8 {
+        self.state.chatmix.index()
+    }
+
+    pub fn set_pos(&mut self, pos: u8) -> bool {
+        let Some(m) = ChatMix::from_index(chatmix_index(pos)) else {
+            return false;
+        };
+        if m == self.state.chatmix {
+            return false;
+        }
+        self.state.chatmix = m;
+        self.cmds.push(MixCmd::ChatMix(m));
+        true
+    }
+
+    pub fn set_mic(&mut self, v: u8) -> bool {
+        let v = MicVolume::clamped(v);
+        if v == self.state.mic_volume {
+            return false;
+        }
+        self.state.mic_volume = v;
+        self.cmds.push(MixCmd::Mic(v));
+        true
+    }
+
+    /// Clic en un botón (silencio o abrir). Devuelve si era un botón.
+    pub fn press(&mut self, c: Control) -> bool {
+        match c {
+            Control::Mute(i) => self.toggle_mute(i),
+            Control::OpenMain => {
+                self.cmds.push(MixCmd::OpenMain);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Siguiente control habilitado en `order`.
+    pub fn tab(&mut self, order: &[Control], back: bool) {
+        let n = order.len();
+        let mut i = order.iter().position(|&c| c == self.focus).unwrap_or(0);
+        for _ in 0..n {
+            i = if back { (i + n - 1) % n } else { (i + 1) % n };
+            if self.enabled(order[i]) {
+                self.focus = order[i];
+                return;
+            }
+        }
+    }
+
+    /// Tecla sobre el control `c`.
+    pub fn key_on(&mut self, c: Control, key: Key, shift: bool) -> bool {
+        match c {
+            Control::Master => {
+                let Some(v) = self.state.master else {
+                    return false;
+                };
+                let cur = loudness(v);
+                let step = if shift { 5 } else { 1 };
+                let next = match key {
+                    Key::Up | Key::Right => cur.saturating_add(step),
+                    Key::Down | Key::Left => cur.saturating_sub(step),
+                    Key::PageUp => cur.saturating_add(5),
+                    Key::PageDown => cur.saturating_sub(5),
+                    Key::Home => MASTER_STEPS,
+                    Key::End => 0,
+                    _ => return false,
+                };
+                self.set_master(next.min(MASTER_STEPS))
+            }
+            Control::Fader(i) => fader_key(self.state.channels[i].level, key, shift)
+                .is_some_and(|v| self.set_level(i, v)),
+            Control::Mute(_) | Control::OpenMain => {
+                matches!(key, Key::Space | Key::Enter) && self.press(c)
+            }
+            Control::Crossfader => crossfader_key(self.pos(), key).is_some_and(|p| self.set_pos(p)),
+            Control::Mic => {
+                let cur = self.state.mic_volume.get();
+                let next = match key {
+                    Key::Up | Key::Right | Key::PageUp => cur + 1,
+                    Key::Down | Key::Left | Key::PageDown => cur.saturating_sub(1),
+                    Key::Home => 10,
+                    Key::End => 1,
+                    _ => return false,
+                };
+                self.set_mic(next.clamp(1, 10))
+            }
+        }
+    }
+
+    /// Rueda del ratón sobre el control `c`.
+    pub fn wheel_on(&mut self, c: Control, notches: i32) -> bool {
+        match c {
+            Control::Master => {
+                let Some(v) = self.state.master else {
+                    return false;
+                };
+                let next = (i32::from(loudness(v)) + notches).clamp(0, i32::from(MASTER_STEPS));
+                self.set_master(next as u8)
+            }
+            Control::Fader(i) => {
+                self.set_level(i, fader_wheel(self.state.channels[i].level, notches))
+            }
+            // Rueda arriba = hacia la derecha (Chat), como girar a la derecha.
+            Control::Crossfader => {
+                let p = (i32::from(self.pos()) + notches).clamp(0, i32::from(CROSSFADER_MAX));
+                self.set_pos(p as u8)
+            }
+            Control::Mic => {
+                let v = (i32::from(self.state.mic_volume.get()) + notches).clamp(1, 10);
+                self.set_mic(v as u8)
+            }
+            Control::Mute(_) | Control::OpenMain => false,
+        }
+    }
+
+    /// Tecla en la vista: Tab mueve el foco por `order`; el resto va al control con foco.
+    /// La primera tecla además muestra el anillo de foco.
+    pub fn key(&mut self, order: &[Control], key: Key, shift: bool) -> bool {
+        let reveal = !self.show_focus;
+        self.show_focus = true;
+        if key == Key::Tab {
+            self.tab(order, shift);
+            return true;
+        }
+        if !self.enabled(self.focus) {
+            return reveal;
+        }
+        self.key_on(self.focus, key, shift) || reveal
+    }
+}

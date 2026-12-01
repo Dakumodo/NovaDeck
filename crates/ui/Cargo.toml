@@ -1,0 +1,36 @@
+[package]
+name = "novadeck-ui"
+description = "Interfaz de NovaDeck: Win32 + Direct2D/DirectWrite (decisión D2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ui"
+
+[lints]
+workspace = true
+
+[dependencies]
+novadeck-protocol.workspace = true
+novadeck-mixer.workspace = true
+# Ya la trae `windows` (tipos Matrix3x2/Vector2 de Direct2D, que no reexporta): sin código nuevo.
+windows-numerics.workspace = true
+# Sin dependencias nuevas: solo más partes de la crate `windows` (todo viene con Windows).
+windows = { workspace = true, features = [
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    # Icono de bandeja y globos (Shell_NotifyIconW).
+    "Win32_UI_Shell",
+    # Arranque con Windows (clave Run del usuario).
+    "Win32_System_Registry",
+    "Win32_UI_WindowsAndMessaging",
+] }

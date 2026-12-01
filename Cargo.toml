@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/protocol",
+    "crates/device",
+    "crates/mixer",
+    "crates/winaudio",
+    "crates/store",
+    "crates/app",
+    "crates/ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Unlicense"
+publish = false
+
+[workspace.dependencies]
+novadeck-protocol = { path = "crates/protocol" }
+novadeck-mixer = { path = "crates/mixer" }
+novadeck-device = { path = "crates/device" }
+novadeck-winaudio = { path = "crates/winaudio" }
+novadeck-store = { path = "crates/store" }
+novadeck-ui = { path = "crates/ui" }
+# Implementación nativa en Rust para Windows: sin compilar la librería C de hidapi.
+windows-numerics = "0.3.1"
+hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
+# Crate oficial de Microsoft (D6). Solo las features de CoreAudio y procesos.
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
+
+[workspace.lints.rust]
+# `deny` y no `forbid`: winaudio necesita `unsafe` para COM, solo en su módulo `com`.
+# Las crates de lógica añaden `#![forbid(unsafe_code)]` en su lib.rs.
+unsafe_code = "deny"

@@ -1,0 +1,15 @@
+[package]
+name = "novadeck-mixer"
+description = "Lógica de la mezcla por aplicación: volúmenes por canal y clasificación (sin dependencias)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "mixer"
+
+[lints]
+workspace = true
+
+# Sin [dependencies]: a propósito (CLAUDE.md, decisión D4).

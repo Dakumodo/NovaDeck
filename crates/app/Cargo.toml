@@ -1,0 +1,22 @@
+[package]
+name = "novadeck-app"
+description = "NovaDeck: orquestación de dispositivo, audio y guardado"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "novadeck"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+novadeck-protocol.workspace = true
+novadeck-device.workspace = true
+novadeck-mixer.workspace = true
+novadeck-winaudio.workspace = true
+novadeck-store.workspace = true
+novadeck-ui.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "novadeck-device"
+description = "I/O HID con la base del Arctis Nova Pro Wireless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "device"
+
+[lints]
+workspace = true
+
+[dependencies]
+novadeck-protocol.workspace = true
+hidapi.workspace = true

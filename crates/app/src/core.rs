@@ -1,0 +1,626 @@
+//! Lógica de la orquestación, sin hilos ni I/O: recibe avisos del DAC y decide qué
+//! hacer ([`Action`]). `main` ejecuta las acciones.
+//!
+//! - Al conectar: el ChatMix del DAC pasa a la mezcla y el perfil se aplica al DAC
+//!   (o, si `aplicar_perfil_al_conectar = no`, el perfil adopta lo que tiene el DAC).
+//! - Cambios hechos en el aparato: el ChatMix mueve la mezcla de apps; micro, Stream Mix
+//!   y EQ se guardan en el perfil activo. El master no se guarda nunca.
+//! - Batería baja: un aviso por descarga, solo con el headset conectado.
+//! - Órdenes de la pantalla ([`MixCmd`]): sliders y silencios mueven la mezcla y se
+//!   guardan; general, ChatMix y micro se escriben en el DAC (solo con la base).
+//! - Guarda lo que hay que mostrar del aparato ([`Link`], [`DacLive`]).
+
+use device::DeviceEvent;
+use mixer::Mix;
+use protocol::values::{ChatMix, EqPreset, HeadphoneVolume};
+use protocol::{Event, HeadsetStatus, Setting, StateDump};
+use store::{Config, Profile};
+use ui::mezcla::MixCmd;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// Escribir en el DAC.
+    Dac(Setting),
+    /// Nueva mezcla para las apps.
+    Mix(Mix),
+    /// Guardar la configuración (con retardo).
+    Save,
+    Log(String),
+    /// Globo de aviso de la bandeja (D15).
+    Notify {
+        title: String,
+        text: String,
+        warning: bool,
+    },
+}
+
+fn notify(title: &str, text: &str, warning: bool) -> Action {
+    Action::Notify {
+        title: title.into(),
+        text: text.into(),
+        warning,
+    }
+}
+
+/// Estado de la conexión con la base.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Searching,
+    Connected,
+}
+
+/// Lo que se sabe del aparato mientras está conectado (no se guarda).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DacLive {
+    pub master: HeadphoneVolume,
+    pub mic_muted: bool,
+    pub headset: HeadsetStatus,
+}
+
+pub struct Core {
+    pub config: Config,
+    pub mix: Mix,
+    pub link: Link,
+    /// `Some` solo con la base conectada.
+    pub dac: Option<DacLive>,
+    /// Ya se avisó de batería baja en esta descarga.
+    low_battery_warned: bool,
+    /// No había configuración guardada: al conectar, el perfil adopta el DAC en vez de
+    /// escribirle valores por defecto.
+    first_run: bool,
+    /// Ya hubo una conexión: las siguientes se avisan como "vuelve a estar conectada".
+    was_connected: bool,
+}
+
+impl Core {
+    pub fn new(config: Config, first_run: bool) -> Self {
+        let mut mix = Mix::default();
+        config.active().apply_to(&mut mix);
+        Self {
+            config,
+            mix,
+            link: Link::Searching,
+            dac: None,
+            low_battery_warned: false,
+            was_connected: false,
+            first_run,
+        }
+    }
+
+    /// Acciones al arrancar, antes de tener el DAC: aplicar los sliders del perfil.
+    pub fn startup(&self) -> Vec<Action> {
+        vec![
+            Action::Log(format!("perfil activo: {}", self.config.active().name)),
+            Action::Mix(self.mix),
+        ]
+    }
+
+    pub fn on_device(&mut self, e: DeviceEvent) -> Vec<Action> {
+        match e {
+            DeviceEvent::Connected(s) => {
+                let reconnected = self.was_connected;
+                self.was_connected = true;
+                self.link = Link::Connected;
+                self.dac = Some(DacLive {
+                    master: s.state.headphone_volume,
+                    mic_muted: s.system.mic_muted,
+                    headset: s.headset,
+                });
+                let mut out = vec![Action::Log(format!(
+                    "DAC conectado. DSP {} MCU {} | headset {} {}",
+                    s.version.dsp().unwrap_or("?"),
+                    s.version.mcu().unwrap_or("?"),
+                    if s.headset.connected { "on" } else { "off" },
+                    s.version.headset().unwrap_or("?"),
+                ))];
+                self.set_chatmix(s.state.chatmix, &mut out);
+                if self.first_run || !self.config.apply_on_connect {
+                    self.adopt(&s.state, &mut out);
+                } else {
+                    self.apply_profile(&s.state, &mut out);
+                }
+                self.check_battery(&s.headset, &mut out);
+                if reconnected {
+                    out.push(notify(
+                        "Base conectada",
+                        "NovaDeck vuelve a controlar el DAC.",
+                        false,
+                    ));
+                }
+                out
+            }
+            DeviceEvent::Event(e) => self.on_event(e),
+            DeviceEvent::Disconnected => {
+                let was = std::mem::replace(&mut self.link, Link::Searching);
+                self.dac = None;
+                let mut out = vec![Action::Log("DAC desconectado".into())];
+                if was == Link::Connected {
+                    out.push(notify(
+                        "Base desconectada",
+                        "Se perdió la conexión con el DAC. NovaDeck volverá a conectar sola.",
+                        true,
+                    ));
+                }
+                out
+            }
+            DeviceEvent::BadReport(e) => vec![Action::Log(format!("reporte no válido: {e}"))],
+            DeviceEvent::Error(e) => vec![Action::Log(format!("DAC: {e}"))],
+        }
+    }
+
+    fn on_event(&mut self, e: Event) -> Vec<Action> {
+        let mut out = Vec::new();
+        match e {
+            Event::Setting(s) => self.on_setting(s, &mut out),
+            Event::Headset(h) => {
+                out.push(Action::Log(format!(
+                    "headset {} (batería {} %)",
+                    if h.connected {
+                        "conectado"
+                    } else {
+                        "desconectado"
+                    },
+                    h.headset_battery.percent()
+                )));
+                if let Some(d) = &mut self.dac {
+                    d.headset = h;
+                }
+                self.check_battery(&h, &mut out);
+            }
+            Event::BtStatus(b) => out.push(Action::Log(format!("Bluetooth: {b:?}"))),
+            Event::MicMuted(m) => {
+                if let Some(d) = &mut self.dac {
+                    d.mic_muted = m;
+                }
+                out.push(Action::Log(format!(
+                    "micro {}",
+                    if m { "muteado" } else { "abierto" }
+                )));
+            }
+            Event::Unknown { opcode } => {
+                out.push(Action::Log(format!("evento desconocido {opcode:#04x}")));
+            }
+        }
+        out
+    }
+
+    fn on_setting(&mut self, s: Setting, out: &mut Vec<Action>) {
+        let profile = self.config.active_mut();
+        let changed = match s {
+            Setting::ChatMix(m) => {
+                self.set_chatmix(m, out);
+                false
+            }
+            Setting::MicVolume(v) => replace(&mut profile.mic_volume, v),
+            Setting::StreamMix(v) => replace(&mut profile.stream_mix, v),
+            Setting::EqPreset(v) => replace(&mut profile.eq_preset, v),
+            // La curva personalizada solo se guarda si el preset en uso es CUSTOM.
+            // (Sin verificar en hardware qué emite el DAC al editar bandas desde su menú.)
+            Setting::EqBand { band, level } if profile.eq_preset == EqPreset::CUSTOM => {
+                let i = usize::from(band.get() - 1);
+                match &mut profile.eq_custom {
+                    Some(custom) => replace(&mut custom[i], level),
+                    None => false, // curva desconocida: se aprende al reconectar
+                }
+            }
+            // El master no se guarda nunca: solo se muestra.
+            Setting::HeadphoneVolume(v) => {
+                if let Some(d) = &mut self.dac {
+                    d.master = v;
+                }
+                false
+            }
+            Setting::WirelessMode(m) => {
+                out.push(Action::Log(format!(
+                    "modo wireless {m:?}: el headset se reconecta"
+                )));
+                false
+            }
+            // El resto lo recuerda el propio DAC.
+            _ => false,
+        };
+        if changed {
+            out.push(Action::Save);
+        }
+    }
+
+    /// Orden de la pantalla.
+    pub fn on_ui(&mut self, cmd: MixCmd) -> Vec<Action> {
+        let mut out = Vec::new();
+        let connected = self.dac.is_some();
+        match cmd {
+            MixCmd::Master(v) => {
+                if let Some(d) = &mut self.dac
+                    && replace(&mut d.master, v)
+                {
+                    out.push(Action::Dac(Setting::HeadphoneVolume(v)));
+                }
+            }
+            MixCmd::Level(c, level) => {
+                if replace(&mut self.config.active_mut().channel_mut(c).level, level) {
+                    self.mix.channel_mut(c).level = level;
+                    out.extend([Action::Mix(self.mix), Action::Save]);
+                }
+            }
+            MixCmd::Mute(c, muted) => {
+                if replace(&mut self.config.active_mut().channel_mut(c).muted, muted) {
+                    self.mix.channel_mut(c).muted = muted;
+                    out.extend([Action::Mix(self.mix), Action::Save]);
+                }
+            }
+            // Sin base no se escribe: al volver, manda el ChatMix del DAC.
+            MixCmd::ChatMix(m) if connected => {
+                let before = out.len();
+                self.set_chatmix(m, &mut out);
+                if out.len() > before {
+                    out.insert(before, Action::Dac(Setting::ChatMix(m)));
+                }
+            }
+            MixCmd::Mic(v) if connected => {
+                if replace(&mut self.config.active_mut().mic_volume, v) {
+                    out.extend([Action::Dac(Setting::MicVolume(v)), Action::Save]);
+                }
+            }
+            // Abrir la ventana lo atiende la app, no el Core.
+            MixCmd::ChatMix(_) | MixCmd::Mic(_) | MixCmd::OpenMain => {}
+        }
+        out
+    }
+
+    /// El perfil activo toma micro, Stream Mix y EQ del DAC. Los sliders se conservan, y
+    /// la curva personalizada conocida también si el DAC no está en CUSTOM.
+    fn adopt(&mut self, state: &StateDump, out: &mut Vec<Action>) {
+        let p = self.config.active();
+        let from_dac = Profile::from_state(p.name.clone(), state);
+        let adopted = Profile {
+            channels: p.channels,
+            eq_custom: from_dac.eq_custom.or(p.eq_custom),
+            ..from_dac
+        };
+        if *p != adopted {
+            *self.config.active_mut() = adopted;
+            out.push(Action::Save);
+        }
+        out.push(Action::Log(if self.first_run {
+            "primer arranque: el perfil adopta los ajustes del DAC (no se escribe nada)".into()
+        } else {
+            "el perfil adopta los ajustes del DAC".into()
+        }));
+        self.first_run = false;
+    }
+
+    /// Escribe el perfil activo en el DAC. Si el DAC está en CUSTOM y el perfil aún no
+    /// conoce la curva personalizada, primero la aprende (así no se pisa con nada).
+    fn apply_profile(&mut self, state: &StateDump, out: &mut Vec<Action>) {
+        let p = self.config.active_mut();
+        if state.eq_preset == EqPreset::CUSTOM && p.eq_custom.is_none() {
+            p.eq_custom = Some(state.eq_bands);
+            out.push(Action::Save);
+        }
+        out.extend(p.dac_settings().into_iter().map(Action::Dac));
+        out.push(Action::Log(format!("perfil {} aplicado al DAC", p.name)));
+    }
+
+    fn set_chatmix(&mut self, m: ChatMix, out: &mut Vec<Action>) {
+        let (game, chat) = (m.game(), m.chat());
+        if (self.mix.chatmix_game, self.mix.chatmix_chat) != (game, chat) {
+            self.mix.chatmix_game = game;
+            self.mix.chatmix_chat = chat;
+            out.push(Action::Mix(self.mix));
+        }
+    }
+
+    fn check_battery(&mut self, h: &HeadsetStatus, out: &mut Vec<Action>) {
+        if !h.connected {
+            return;
+        }
+        if h.headset_battery.is_low() {
+            if !self.low_battery_warned {
+                self.low_battery_warned = true;
+                out.push(Action::Log(format!(
+                    "AVISO: batería del headset baja ({} %)",
+                    h.headset_battery.percent()
+                )));
+                out.push(notify(
+                    "Batería baja",
+                    &format!(
+                        "Al headset le queda un {} % de batería.",
+                        h.headset_battery.percent()
+                    ),
+                    true,
+                ));
+            }
+        } else {
+            self.low_battery_warned = false;
+        }
+    }
+}
+
+/// Sustituye y dice si cambió.
+fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
+    if *slot == value {
+        return false;
+    }
+    *slot = value;
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use device::Snapshot;
+    use mixer::Channel;
+    use protocol::consts::PACKET_LEN;
+    use protocol::values::{Battery, EqBandIndex, EqLevel, MicVolume};
+    use protocol::{SystemDump, VersionInfo};
+
+    use super::*;
+
+    fn packet(bytes: &[u8]) -> Vec<u8> {
+        let mut p = bytes.to_vec();
+        p.resize(PACKET_LEN, 0);
+        p
+    }
+
+    /// Estado con preset `preset`, micro 7 y ChatMix (100, 58).
+    fn snapshot(preset: u8) -> Snapshot {
+        let mut state = vec![6, 0x20, 0, 29, 2, 0, preset];
+        state.extend([20, 26, 21, 21, 21, 20, 20, 29, 19, 23]);
+        state.extend([7, 0, 2, 100, 58, 80, 0, 45, 100]);
+        Snapshot {
+            version: VersionInfo::parse(&packet(&[6, 0x10])).unwrap(),
+            state: StateDump::parse(&packet(&state)).unwrap(),
+            system: SystemDump::parse(&packet(&[
+                6, 0xB0, 0, 0, 4, 1, 6, 8, 10, 0, 0, 1, 4, 1, 8, 8,
+            ]))
+            .unwrap(),
+            headset: HeadsetStatus {
+                headset_battery: Battery::clamped(6),
+                dock_battery: Some(Battery::clamped(8)),
+                connected: true,
+            },
+        }
+    }
+
+    fn dac(actions: &[Action]) -> Vec<Setting> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Dac(s) => Some(*s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn evento(s: Setting) -> DeviceEvent {
+        DeviceEvent::Event(Event::Setting(s))
+    }
+
+    #[test]
+    fn arranque_aplica_los_sliders_del_perfil() {
+        let mut config = Config::default();
+        config.active_mut().channel_mut(Channel::Chat).level = 40;
+        let core = Core::new(config, false);
+        let a = core.startup();
+        let Some(Action::Mix(m)) = a.iter().find(|a| matches!(a, Action::Mix(_))) else {
+            panic!()
+        };
+        assert_eq!(m.chat.level, 40);
+    }
+
+    #[test]
+    fn al_conectar_chatmix_del_dac_y_perfil_al_dac() {
+        let mut core = Core::new(Config::default(), false);
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+        assert!(a.contains(&Action::Mix(core.mix)));
+        assert_eq!((core.mix.chatmix_game, core.mix.chatmix_chat), (100, 58));
+        let writes = dac(&a);
+        assert_eq!(writes, core.config.active().dac_settings());
+        assert!(!a.contains(&Action::Save));
+    }
+
+    #[test]
+    fn sin_aplicar_al_conectar_el_perfil_adopta_el_dac() {
+        let mut config = Config::default();
+        config.apply_on_connect = false;
+        config.active_mut().channel_mut(Channel::Media).level = 30;
+        let mut core = Core::new(config, false);
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(4))));
+        assert!(dac(&a).is_empty());
+        assert!(a.contains(&Action::Save));
+        let p = core.config.active();
+        assert_eq!(p.mic_volume.get(), 7);
+        assert_eq!(p.stream_mix.main(), 80);
+        assert_eq!(p.eq_preset, EqPreset::CUSTOM);
+        assert_eq!(p.eq_custom.unwrap()[1].get(), 26); // preset CUSTOM: las bandas son la curva propia
+        assert_eq!(p.channel(Channel::Media).level, 30); // los sliders no se tocan
+    }
+
+    #[test]
+    fn primer_arranque_no_escribe_nada_en_el_dac() {
+        let mut core = Core::new(Config::default(), true);
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(7))));
+        assert!(dac(&a).is_empty());
+        assert!(a.contains(&Action::Save));
+        let p = core.config.active();
+        assert_eq!(p.eq_preset.get(), 7);
+        assert_eq!(p.eq_custom, None); // preset con nombre: la curva propia sigue desconocida
+        // En la siguiente conexión ya se aplica el perfil: solo el preset, ninguna banda.
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(7))));
+        let w = dac(&a);
+        assert_eq!(w[0], Setting::EqPreset(EqPreset::clamped(7)));
+        assert!(!w.iter().any(|s| matches!(s, Setting::EqBand { .. })));
+    }
+
+    #[test]
+    fn al_aplicar_aprende_la_curva_custom_del_dac_antes_de_escribir() {
+        let mut core = Core::new(Config::default(), false);
+        core.config.active_mut().eq_preset = EqPreset::CUSTOM;
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(4))));
+        let custom = core.config.active().eq_custom.unwrap();
+        assert_eq!(custom[1].get(), 26);
+        // Las bandas que se escriben son las que ya tenía el DAC: no se pisa nada.
+        let bands: Vec<_> = dac(&a)
+            .into_iter()
+            .filter_map(|s| match s {
+                Setting::EqBand { level, .. } => Some(level),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bands, custom);
+        assert!(a.contains(&Action::Save));
+    }
+
+    #[test]
+    fn la_rueda_de_chatmix_mueve_la_mezcla_sin_guardar() {
+        let mut core = Core::new(Config::default(), false);
+        let m = ChatMix::from_pair(100, 33);
+        let a = core.on_device(evento(Setting::ChatMix(m)));
+        assert_eq!(core.mix.chatmix_chat, 33);
+        assert_eq!(a, [Action::Mix(core.mix)]);
+        // El mismo valor otra vez: nada que hacer.
+        assert!(core.on_device(evento(Setting::ChatMix(m))).is_empty());
+    }
+
+    #[test]
+    fn cambios_del_dac_se_guardan_en_el_perfil() {
+        let mut core = Core::new(Config::default(), false);
+        let a = core.on_device(evento(Setting::MicVolume(MicVolume::clamped(3))));
+        assert_eq!(a, [Action::Save]);
+        assert_eq!(core.config.active().mic_volume.get(), 3);
+        assert!(
+            core.on_device(evento(Setting::MicVolume(MicVolume::clamped(3))))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn bandas_solo_con_preset_custom() {
+        let band = |v| Setting::EqBand {
+            band: EqBandIndex::clamped(2),
+            level: EqLevel::clamped(v),
+        };
+        let mut core = Core::new(Config::default(), false); // preset FLAT
+        core.config.active_mut().eq_custom = Some([EqLevel::FLAT; 10]);
+        assert!(core.on_device(evento(band(30))).is_empty());
+        core.on_device(evento(Setting::EqPreset(EqPreset::CUSTOM)));
+        assert_eq!(core.on_device(evento(band(30))), [Action::Save]);
+        assert_eq!(core.config.active().eq_custom.unwrap()[1].get(), 30);
+        // Con la curva desconocida, una banda suelta no inventa las otras nueve.
+        core.config.active_mut().eq_custom = None;
+        assert!(core.on_device(evento(band(31))).is_empty());
+        assert_eq!(core.config.active().eq_custom, None);
+    }
+
+    #[test]
+    fn el_master_no_se_guarda() {
+        let mut core = Core::new(Config::default(), false);
+        let a = core.on_device(evento(Setting::HeadphoneVolume(
+            protocol::values::HeadphoneVolume::clamped(10),
+        )));
+        assert!(a.is_empty());
+    }
+
+    #[test]
+    fn estado_de_la_conexion_para_la_pantalla() {
+        let mut core = Core::new(Config::default(), false);
+        assert_eq!((core.link, core.dac), (Link::Searching, None));
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+        assert_eq!(core.link, Link::Connected);
+        let d = core.dac.unwrap();
+        assert_eq!(d.master.get(), 29);
+        assert!(d.headset.connected);
+        core.on_device(evento(Setting::HeadphoneVolume(HeadphoneVolume::clamped(
+            10,
+        ))));
+        core.on_device(DeviceEvent::Event(Event::MicMuted(true)));
+        let d = core.dac.unwrap();
+        assert_eq!((d.master.get(), d.mic_muted), (10, true));
+        core.on_device(DeviceEvent::Disconnected);
+        assert_eq!((core.link, core.dac), (Link::Searching, None));
+    }
+
+    #[test]
+    fn la_pantalla_mueve_canales_y_se_guarda() {
+        let mut core = Core::new(Config::default(), false);
+        let a = core.on_ui(MixCmd::Level(Channel::Media, 40));
+        assert_eq!(core.mix.media.level, 40);
+        assert_eq!(core.config.active().channel(Channel::Media).level, 40);
+        assert_eq!(a, [Action::Mix(core.mix), Action::Save]);
+        assert!(core.on_ui(MixCmd::Level(Channel::Media, 40)).is_empty());
+        let a = core.on_ui(MixCmd::Mute(Channel::Chat, true));
+        assert!(core.mix.chat.muted && a.contains(&Action::Save));
+    }
+
+    #[test]
+    fn la_pantalla_escribe_en_el_dac_solo_con_base() {
+        let mut core = Core::new(Config::default(), false);
+        let m = ChatMix::from_index(3).unwrap();
+        let mic = MicVolume::clamped(4);
+        let vol = HeadphoneVolume::clamped(20);
+        // Sin base: nada.
+        assert!(core.on_ui(MixCmd::ChatMix(m)).is_empty());
+        assert!(core.on_ui(MixCmd::Mic(mic)).is_empty());
+        assert!(core.on_ui(MixCmd::Master(vol)).is_empty());
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+        let a = core.on_ui(MixCmd::ChatMix(m));
+        assert_eq!(a, [Action::Dac(Setting::ChatMix(m)), Action::Mix(core.mix)]);
+        assert_eq!(core.mix.chatmix_game, m.game());
+        assert_eq!(
+            core.on_ui(MixCmd::Mic(mic)),
+            [Action::Dac(Setting::MicVolume(mic)), Action::Save]
+        );
+        assert_eq!(
+            core.on_ui(MixCmd::Master(vol)),
+            [Action::Dac(Setting::HeadphoneVolume(vol))]
+        );
+        // El general no se guarda; repetir el mismo valor no escribe.
+        assert!(core.on_ui(MixCmd::Master(vol)).is_empty());
+    }
+
+    fn globos(a: &[Action]) -> Vec<&str> {
+        a.iter()
+            .filter_map(|a| match a {
+                Action::Notify { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn globos_de_conexion_sin_repetir() {
+        let mut core = Core::new(Config::default(), false);
+        // Primera conexión: sin globo (es lo normal al arrancar).
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+        assert!(globos(&a).is_empty());
+        assert_eq!(
+            globos(&core.on_device(DeviceEvent::Disconnected)),
+            ["Base desconectada"]
+        );
+        // Reintentos sin base: no se repite.
+        assert!(globos(&core.on_device(DeviceEvent::Disconnected)).is_empty());
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+        assert_eq!(globos(&a), ["Base conectada"]);
+    }
+
+    #[test]
+    fn bateria_baja_un_aviso_por_descarga() {
+        let mut core = Core::new(Config::default(), false);
+        let h = |raw, connected| {
+            DeviceEvent::Event(Event::Headset(HeadsetStatus {
+                headset_battery: Battery::clamped(raw),
+                dock_battery: None,
+                connected,
+            }))
+        };
+        let avisos = |a: Vec<Action>| {
+            a.iter()
+                .filter(|a| matches!(a, Action::Log(m) if m.starts_with("AVISO")))
+                .count()
+        };
+        assert_eq!(avisos(core.on_device(h(0, false))), 0); // apagado: no cuenta
+        assert_eq!(avisos(core.on_device(h(1, true))), 1);
+        assert_eq!(avisos(core.on_device(h(1, true))), 0);
+        assert_eq!(avisos(core.on_device(h(8, true))), 0); // cargado: se rearma
+        assert_eq!(avisos(core.on_device(h(1, true))), 1);
+    }
+}

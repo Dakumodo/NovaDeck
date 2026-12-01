@@ -1,0 +1,15 @@
+[package]
+name = "novadeck-protocol"
+description = "Protocolo HID de la base del Arctis Nova Pro Wireless (sans-IO, sin dependencias)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "protocol"
+
+[lints]
+workspace = true
+
+# Sin [dependencies] ni [dev-dependencies]: a propósito (CLAUDE.md, decisión D4).

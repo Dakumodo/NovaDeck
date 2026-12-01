@@ -112,6 +112,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         log::info(format!("Cierre limpio automático en {s} s."));
     }
     let start_hidden = std::env::args().any(|a| a == "--oculto");
+    let tray_hint_seen = config.tray_hint_seen;
 
     let app = Rc::new(RefCell::new(App::new(
         Core::new(config, first_run),
@@ -134,7 +135,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Window::<true>(app.clone()),
         &waker,
         &shell,
-        TrayOptions { start_hidden },
+        TrayOptions {
+            start_hidden,
+            close_hint: !tray_hint_seen,
+        },
     );
     // Cierre limpio también si las ventanas fallaron.
     app.borrow_mut().shutdown();
@@ -320,6 +324,10 @@ impl App {
                     }
                 }
             }
+        }
+        if self.shell.close_hint_shown() {
+            let actions = self.core.on_tray_hint_shown();
+            self.execute(actions);
         }
         // Se cerró el diálogo del botón "+" (cancelar no deja ruta).
         if let Some(path) = self.shell.take_picked()

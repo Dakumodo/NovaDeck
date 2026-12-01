@@ -16,7 +16,7 @@ use mixer::{Channel, Mix, Rules};
 use protocol::values::{ChatMix, EqPreset, HeadphoneVolume};
 use protocol::{Event, HeadsetStatus, Setting, StateDump};
 use store::{Config, Profile};
-use ui::mezcla::{MixCmd, channel_name};
+use ui::mezcla::MixCmd;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -166,6 +166,24 @@ impl Core {
                     h.headset_battery.percent()
                 )));
                 if let Some(d) = &mut self.dac {
+                    // Encender o apagar los auriculares es de los avisos que importan.
+                    if d.headset.connected != h.connected {
+                        // Windows no muestra un globo sin texto.
+                        out.push(if h.connected {
+                            let pct = h.headset_battery.percent();
+                            notify(
+                                "Auriculares conectados",
+                                &format!("Batería al {pct} %."),
+                                false,
+                            )
+                        } else {
+                            notify(
+                                "Auriculares desconectados",
+                                "Apagados o fuera de alcance.",
+                                false,
+                            )
+                        });
+                    }
                     d.headset = h;
                 }
                 self.check_battery(&h, &mut out);
@@ -285,8 +303,18 @@ impl Core {
         out.extend([Action::Rules(self.config.rules.clone()), Action::Save]);
     }
 
-    /// El usuario eligió `path` en el diálogo del botón "+" de `channel`. Solo vale un
-    /// `.exe`; se confirma siempre con un globo (si no suena no hay otra señal).
+    /// Se mostró el aviso de que cerrar la ventana deja NovaDeck en la bandeja: no vuelve a
+    /// salir nunca (se guarda).
+    pub fn on_tray_hint_shown(&mut self) -> Vec<Action> {
+        if std::mem::replace(&mut self.config.tray_hint_seen, true) {
+            Vec::new()
+        } else {
+            vec![Action::Save]
+        }
+    }
+
+    /// El usuario eligió `path` (o solo el nombre del exe) con el botón "+" de `channel`.
+    /// Solo vale un `.exe`. Sin globo: solo se avisa de lo crítico (Jose, 2026-12-01).
     pub fn on_exe_picked(&mut self, path: &str, channel: Channel) -> Vec<Action> {
         let exe = path.rsplit(['\\', '/']).next().unwrap_or_default().trim();
         let is_exe = exe.len() > 4
@@ -298,11 +326,6 @@ impl Core {
         }
         let mut out = Vec::new();
         self.assign(exe, channel, &mut out);
-        out.push(notify(
-            "App asignada",
-            &format!("{exe} → {}", channel_name(channel)),
-            false,
-        ));
         out
     }
 
@@ -677,27 +700,44 @@ mod tests {
     }
 
     #[test]
-    fn exe_elegido_asigna_y_avisa() {
+    fn exe_elegido_asigna_sin_globo() {
+        // Solo avisos críticos (Jose, 2026-12-01): asignar una app no avisa.
         let mut core = Core::new(Config::default(), false);
         let a = core.on_exe_picked(r"C:\Apps\Discord\Discord.exe", Channel::Chat);
-        assert!(a.contains(&Action::Save));
-        assert!(a.contains(&Action::Notify {
-            title: "App asignada".into(),
-            text: "Discord.exe → Chat".into(),
-            warning: false,
-        }));
-        // Repetir: no cambia nada, pero confirma igual.
-        let a = core.on_exe_picked(r"C:\Apps\Discord\Discord.exe", Channel::Chat);
-        assert_eq!(globos(&a), ["App asignada"]);
-        assert!(!a.contains(&Action::Save));
+        assert_eq!(a, [Action::Rules(core.config.rules.clone()), Action::Save]);
+        assert_eq!(core.config.rules.classify("discord.exe"), Channel::Chat);
+        assert!(core.on_exe_picked("Discord.exe", Channel::Chat).is_empty());
     }
 
     #[test]
-    fn de_la_lista_de_apps_abiertas_llega_solo_el_exe() {
+    fn el_aviso_de_la_bandeja_se_guarda_como_visto_una_vez() {
         let mut core = Core::new(Config::default(), false);
-        let a = core.on_exe_picked("Spotify.exe", Channel::Media);
-        assert_eq!(globos(&a), ["App asignada"]);
-        assert_eq!(core.config.rules.classify("spotify.exe"), Channel::Media);
+        assert_eq!(core.on_tray_hint_shown(), [Action::Save]);
+        assert!(core.config.tray_hint_seen);
+        assert!(core.on_tray_hint_shown().is_empty());
+    }
+
+    #[test]
+    fn globos_al_encender_y_apagar_los_auriculares() {
+        let mut core = Core::new(Config::default(), false);
+        let h = |connected| {
+            DeviceEvent::Event(Event::Headset(HeadsetStatus {
+                headset_battery: Battery::clamped(6),
+                dock_battery: None,
+                connected,
+            }))
+        };
+        // Sin base no se sabe nada de los auriculares: sin globo.
+        assert!(globos(&core.on_device(h(false))).is_empty());
+        // Al conectar la base con los auriculares encendidos: es lo normal, sin globo.
+        assert!(globos(&core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))))).is_empty());
+        assert_eq!(
+            globos(&core.on_device(h(false))),
+            ["Auriculares desconectados"]
+        );
+        assert!(globos(&core.on_device(h(false))).is_empty()); // repetido
+        assert_eq!(globos(&core.on_device(h(true))), ["Auriculares conectados"]);
+        assert!(globos(&core.on_device(h(true))).is_empty());
     }
 
     #[test]

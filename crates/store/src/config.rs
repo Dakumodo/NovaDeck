@@ -49,6 +49,8 @@ pub struct Config {
     /// Al conectar la base, escribir el perfil activo en el DAC. Si no, el perfil adopta
     /// lo que tenga el DAC.
     pub apply_on_connect: bool,
+    /// Ya se avisó una vez de que cerrar la ventana deja NovaDeck en la bandeja.
+    pub tray_hint_seen: bool,
 }
 
 impl Default for Config {
@@ -58,6 +60,7 @@ impl Default for Config {
             active: 0,
             rules: Rules::default(),
             apply_on_connect: true,
+            tray_hint_seen: false,
         }
     }
 }
@@ -177,6 +180,7 @@ impl Config {
         let mut active_name = None;
         let mut rules = Rules::default();
         let mut apply_on_connect = true;
+        let mut tray_hint_seen = false;
         for section in &sections {
             match section.name {
                 "general" => {
@@ -187,6 +191,10 @@ impl Config {
                     {
                         apply_on_connect = b;
                     }
+                    tray_hint_seen = section
+                        .get("aviso_bandeja_visto")
+                        .and_then(ini::boolean)
+                        .unwrap_or(false);
                 }
                 // `[ignorados]` de versiones anteriores cae en el brazo de abajo y se
                 // descarta (D18).
@@ -216,6 +224,7 @@ impl Config {
             active,
             rules,
             apply_on_connect,
+            tray_hint_seen,
         }
     }
 
@@ -228,9 +237,12 @@ impl Config {
             out,
             "[general]\nperfil_activo = {}\n\
              # si: al conectar la base se escribe el perfil en el DAC. no: el perfil adopta el DAC.\n\
-             aplicar_perfil_al_conectar = {}\n",
+             aplicar_perfil_al_conectar = {}\n\
+             # si: ya se avisó de que cerrar la ventana deja NovaDeck en la bandeja.\n\
+             aviso_bandeja_visto = {}\n",
             self.active().name,
-            ini::yes_no(self.apply_on_connect)
+            ini::yes_no(self.apply_on_connect),
+            ini::yes_no(self.tray_hint_seen)
         );
         out.push_str("# exe = game | chat | media | aux. Sin regla: game.\n");
         out.push_str("[asignaciones]\n");
@@ -273,8 +285,30 @@ mod tests {
         c.rules.assign("Discord.exe", Channel::Chat);
         c.rules.assign("raro=nombre.exe", Channel::Aux);
         c.apply_on_connect = false;
+        c.tray_hint_seen = true;
         let text = c.to_text();
         assert_eq!(Config::parse(&text), c);
+    }
+
+    #[test]
+    fn el_aviso_de_la_bandeja_empieza_sin_ver() {
+        assert!(!Config::default().tray_hint_seen);
+        assert!(
+            !Config::parse(
+                "[general]
+perfil_activo = x
+"
+            )
+            .tray_hint_seen
+        );
+        assert!(
+            Config::parse(
+                "[general]
+aviso_bandeja_visto = si
+"
+            )
+            .tray_hint_seen
+        );
     }
 
     #[test]

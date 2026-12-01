@@ -300,6 +300,11 @@ impl Shell {
         let _ = unsafe { PostMessageW(Some(main), WM_WAKE, WPARAM(0), LPARAM(0)) };
     }
 
+    /// Ya se mostró el aviso de la bandeja (o no tocaba mostrarlo).
+    pub fn close_hint_shown(&self) -> bool {
+        self.0.hint_shown.get()
+    }
+
     /// Texto al pasar el ratón por el icono.
     pub fn set_tip(&self, tip: &str) {
         if *self.0.tip.borrow() == tip {
@@ -731,6 +736,10 @@ pub fn run<V: View + 'static>(view: V, waker: &Waker) -> Result<V> {
 pub struct TrayOptions {
     /// Empezar solo en la bandeja (arranque con Windows).
     pub start_hidden: bool,
+    /// Avisar, la primera vez que se cierre la ventana, de que NovaDeck sigue en la
+    /// bandeja. Tras avisar se despierta la ventana principal y
+    /// [`Shell::close_hint_shown`] lo dice, para guardarlo.
+    pub close_hint: bool,
 }
 
 /// App de bandeja: ventana principal `main` (la X la oculta), panel `panel` junto al
@@ -745,6 +754,8 @@ pub fn run_tray<M: View + 'static, P: View + 'static>(
 ) -> Result<(M, P)> {
     let mut out_main: Option<M> = None;
     let mut out_panel: Option<P> = None;
+    // Sin aviso pendiente, cuenta como ya mostrado.
+    shell.0.hint_shown.set(!opts.close_hint);
     // SAFETY: `out_main` y `out_panel` viven hasta el final, después del bucle.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1070,6 +1081,8 @@ unsafe fn shell_message(
                         "La mezcla sigue funcionando. Para salir: clic derecho en el icono → Salir.",
                         false,
                     );
+                    // Que la app lo guarde: no vuelve a salir.
+                    let _ = PostMessageW(Some(hwnd), WM_WAKE, WPARAM(0), LPARAM(0));
                 }
                 done
             }

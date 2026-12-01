@@ -60,6 +60,10 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::in_appdata()?;
+    // `--salir`: cerrar la NovaDeck abierta (cierre limpio) y esperar a que termine.
+    if std::env::args().any(|a| a == "--salir") {
+        return quit_running(&store);
+    }
     log::to_file(store.dir());
     log::info(format!("NovaDeck {}", env!("CARGO_PKG_VERSION")));
     let Some(_lock) = instance::acquire(store.dir())? else {
@@ -144,6 +148,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     app.borrow_mut().shutdown();
     views?;
     Ok(())
+}
+
+/// `--salir`: pide a la NovaDeck abierta que salga y espera (hasta 20 s) a que suelte el
+/// bloqueo de instancia, es decir, a que termine su cierre limpio.
+fn quit_running(store: &Store) -> Result<(), Box<dyn std::error::Error>> {
+    if !ui::request_quit() {
+        println!("NovaDeck no está abierta.");
+        return Ok(());
+    }
+    for _ in 0..200 {
+        if instance::acquire(store.dir())?.is_some() {
+            println!("NovaDeck cerrada.");
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err("NovaDeck no terminó de cerrarse en 20 s".into())
 }
 
 /// Mandos de los demás hilos.

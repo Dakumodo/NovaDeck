@@ -32,6 +32,9 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     # Diálogo para elegir un .exe (botón "+" de Mezcla, D18): GetOpenFileNameW.
     "Win32_UI_Controls_Dialogs",
+    # `--salir` (quit.rs): CreateEventW lleva SECURITY_ATTRIBUTES en su firma.
+    "Win32_Security",
+    "Win32_System_Threading",
     # Arranque con Windows (clave Run del usuario).
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",

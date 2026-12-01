@@ -8,6 +8,7 @@
 //! - [`View`]: lo que una pantalla implementa; no toca Win32.
 //! - `tray`: icono de bandeja, globos y menú (`unsafe` aislado aquí).
 //! - `filedlg`: diálogo para elegir un `.exe` (`unsafe` aislado aquí).
+//! - `quit`: cerrar desde fuera la app abierta (`--salir`; `unsafe` aislado aquí).
 //! - [`model`]: lógica de los controles compartida por [`mezcla`] (ventana, etapa 1a) y
 //!   [`panel`] (panel de la bandeja, etapa 1b).
 
@@ -20,10 +21,12 @@ pub mod icon;
 pub mod mezcla;
 pub mod model;
 pub mod panel;
+mod quit;
 pub mod theme;
 mod tray;
 pub mod widgets;
 mod win;
 
 pub use gfx::{Align, Canvas, Font};
+pub use quit::request_quit;
 pub use win::{Key, Shell, TrayOptions, View, Waker, activate_existing, run, run_tray};

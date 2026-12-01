@@ -824,6 +824,8 @@ pub fn run_tray<M: View + 'static, P: View + 'static>(
         }
 
         waker.0.hwnd.store(hmain.0 as isize, Ordering::Release);
+        // `novadeck.exe --salir` desde fuera: el mismo cierre que "Salir".
+        crate::quit::listen(waker.clone());
         if !opts.start_hidden {
             let _ = ShowWindow(hmain, SW_SHOW);
         }

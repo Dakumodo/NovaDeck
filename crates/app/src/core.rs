@@ -13,7 +13,7 @@
 
 use device::DeviceEvent;
 use mixer::{Channel, Mix, Rules};
-use protocol::values::{ChatMix, EqPreset, HeadphoneVolume};
+use protocol::values::{ChatMix, HeadphoneVolume};
 use protocol::{Event, HeadsetStatus, Setting, StateDump, SystemDump};
 use store::{Config, Profile, ScreenSettings};
 use ui::device::{device_setting, screen_setting};
@@ -340,9 +340,8 @@ impl Core {
             Setting::MicVolume(v) => replace(&mut profile.mic_volume, v),
             Setting::StreamMix(v) => replace(&mut profile.stream_mix, v),
             Setting::EqPreset(v) => replace(&mut profile.eq_preset, v),
-            // La curva personalizada solo se guarda si el preset en uso es CUSTOM.
-            // (Sin verificar en hardware qué emite el DAC al editar bandas desde su menú.)
-            Setting::EqBand { band, level } if profile.eq_preset == EqPreset::CUSTOM => {
+            // Las bandas son siempre de la curva CUSTOM, sea cual sea el preset.
+            Setting::EqBand { band, level } => {
                 let i = usize::from(band.get() - 1);
                 match &mut profile.eq_custom {
                     Some(custom) => replace(&mut custom[i], level),
@@ -535,14 +534,13 @@ impl Core {
         out
     }
 
-    /// El perfil activo toma micro, Stream Mix y EQ del DAC. Los sliders se conservan, y
-    /// la curva personalizada conocida también si el DAC no está en CUSTOM.
+    /// El perfil activo toma micro, Stream Mix, preset y curva CUSTOM del DAC. Los
+    /// sliders se conservan.
     fn adopt(&mut self, state: &StateDump, out: &mut Vec<Action>) {
         let p = self.config.active();
         let from_dac = Profile::from_state(p.name.clone(), state);
         let adopted = Profile {
             channels: p.channels,
-            eq_custom: from_dac.eq_custom.or(p.eq_custom),
             ..from_dac
         };
         if *p != adopted {
@@ -557,11 +555,11 @@ impl Core {
         self.first_run = false;
     }
 
-    /// Escribe el perfil activo en el DAC. Si el DAC está en CUSTOM y el perfil aún no
-    /// conoce la curva personalizada, primero la aprende (así no se pisa con nada).
+    /// Escribe el perfil activo en el DAC. Si el perfil aún no conoce la curva CUSTOM,
+    /// primero la aprende del DAC (así no se pisa con nada).
     fn apply_profile(&mut self, state: &StateDump, out: &mut Vec<Action>) {
         let p = self.config.active_mut();
-        if state.eq_preset == EqPreset::CUSTOM && p.eq_custom.is_none() {
+        if p.eq_custom.is_none() {
             p.eq_custom = Some(state.eq_bands);
             out.push(Action::Save);
         }
@@ -619,8 +617,8 @@ mod tests {
     use mixer::Channel;
     use protocol::consts::PACKET_LEN;
     use protocol::values::{
-        AmbientMode, Battery, EqBandIndex, EqLevel, HomeScreen, MicVolume, ScreenBrightness,
-        Timeout,
+        AmbientMode, Battery, EqBandIndex, EqLevel, EqPreset, HomeScreen, MicVolume,
+        ScreenBrightness, Timeout,
     };
     use protocol::{SystemDump, VersionInfo};
 
@@ -686,6 +684,10 @@ mod tests {
         assert_eq!((core.mix.chatmix_game, core.mix.chatmix_chat), (100, 58));
         let writes = dac(&a);
         assert_eq!(writes, core.config.active().dac_settings());
+        // El perfil por defecto no conocía la curva CUSTOM: la aprende del DAC y guarda.
+        assert!(a.contains(&Action::Save));
+        // La siguiente conexión ya no tiene nada que aprender.
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
         assert!(!a.contains(&Action::Save));
     }
 
@@ -707,19 +709,49 @@ mod tests {
     }
 
     #[test]
-    fn primer_arranque_no_escribe_nada_en_el_dac() {
+    fn primer_arranque_no_escribe_nada_y_aprende_la_curva() {
         let mut core = Core::new(Config::default(), true);
         let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(7))));
         assert!(dac(&a).is_empty());
         assert!(a.contains(&Action::Save));
         let p = core.config.active();
         assert_eq!(p.eq_preset.get(), 7);
-        assert_eq!(p.eq_custom, None); // preset con nombre: la curva propia sigue desconocida
-        // En la siguiente conexión ya se aplica el perfil: solo el preset, ninguna banda.
-        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(7))));
-        let w = dac(&a);
-        assert_eq!(w[0], Setting::EqPreset(EqPreset::clamped(7)));
-        assert!(!w.iter().any(|s| matches!(s, Setting::EqBand { .. })));
+        assert_eq!(p.eq_custom.unwrap()[1].get(), 26);
+        // Siguiente conexión: las bandas (las del DAC) y luego el preset 7.
+        let w = dac(&core.on_device(DeviceEvent::Connected(Box::new(snapshot(7)))));
+        let eq: Vec<_> = w
+            .iter()
+            .filter(|s| matches!(s, Setting::EqBand { .. } | Setting::EqPreset(_)))
+            .collect();
+        assert_eq!(eq.len(), 11);
+        assert_eq!(*eq[10], Setting::EqPreset(EqPreset::clamped(7)));
+    }
+
+    #[test]
+    fn adoptar_toma_la_curva_del_dac_aunque_el_perfil_tuviera_otra() {
+        let mut config = Config::default();
+        config.apply_on_connect = false;
+        config.active_mut().eq_custom = Some([EqLevel::clamped(30); 10]);
+        let mut core = Core::new(config, false);
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(12))));
+        assert_eq!(core.config.active().eq_custom.unwrap()[1].get(), 26);
+    }
+
+    #[test]
+    fn al_aplicar_sin_curva_conocida_y_preset_con_nombre_la_aprende_antes() {
+        let mut core = Core::new(Config::default(), false); // eq_custom None
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(12))));
+        let custom = core.config.active().eq_custom.unwrap();
+        assert_eq!(custom[1].get(), 26);
+        let bands: Vec<_> = dac(&a)
+            .into_iter()
+            .filter_map(|s| match s {
+                Setting::EqBand { level, .. } => Some(level),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bands, custom); // lo que ya tenía el DAC: no se pisa con planos
+        assert!(a.contains(&Action::Save));
     }
 
     #[test]
@@ -765,21 +797,15 @@ mod tests {
     }
 
     #[test]
-    fn bandas_solo_con_preset_custom() {
+    fn las_bandas_del_dac_se_guardan_con_cualquier_preset() {
         let band = |v| Setting::EqBand {
             band: EqBandIndex::clamped(2),
             level: EqLevel::clamped(v),
         };
         let mut core = Core::new(Config::default(), false); // preset FLAT
         core.config.active_mut().eq_custom = Some([EqLevel::FLAT; 10]);
-        assert!(core.on_device(evento(band(30))).is_empty());
-        core.on_device(evento(Setting::EqPreset(EqPreset::CUSTOM)));
         assert_eq!(core.on_device(evento(band(30))), [Action::Save]);
         assert_eq!(core.config.active().eq_custom.unwrap()[1].get(), 30);
-        // Con la curva desconocida, una banda suelta no inventa las otras nueve.
-        core.config.active_mut().eq_custom = None;
-        assert!(core.on_device(evento(band(31))).is_empty());
-        assert_eq!(core.config.active().eq_custom, None);
     }
 
     #[test]

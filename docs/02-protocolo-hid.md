@@ -154,6 +154,10 @@ apagado → conectado); la base sigue conectada por USB. Justo tras reconectarse
    No pisar valores guardados con "desconocido".
 10. **Aplicar una curva de EQ**: mandar las 10 bandas **antes** que el preset. Así un
     perfil CUSTOM conserva su curva y uno con preset con nombre acaba en ese preset.
+11. **El STATE dump trae en STATE[7..16] siempre la curva CUSTOM**, sea cual sea el
+    preset en uso (STATE[6]). Los presets con nombre no exponen su forma: son solo un
+    número. (Afirmado por Jose el 2026-12-01; los fixtures aún no tienen una captura con
+    un preset con nombre.)
 
 ## 5. Tablas de valores
 

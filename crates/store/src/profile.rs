@@ -53,17 +53,14 @@ impl Profile {
         }
     }
 
-    /// Perfil con lo que tiene ahora el DAC. Las bandas del dump solo se toman como
-    /// curva personalizada si el preset en uso es CUSTOM (con un preset con nombre,
-    /// el dump trae la curva de ese preset).
+    /// Perfil con lo que tiene ahora el DAC. Las bandas del dump son siempre la curva
+    /// CUSTOM, sea cual sea el preset en uso (Jose, 2026-12-01; doc 02 §4.11).
     pub fn from_state(name: impl Into<String>, state: &StateDump) -> Self {
         let mut p = Self::new(name);
         p.mic_volume = state.mic_volume;
         p.stream_mix = state.stream_mix;
         p.eq_preset = state.eq_preset;
-        if state.eq_preset == EqPreset::CUSTOM {
-            p.eq_custom = Some(state.eq_bands);
-        }
+        p.eq_custom = Some(state.eq_bands);
         p
     }
 
@@ -198,6 +195,21 @@ mod tests {
         assert_eq!(p.eq_preset.get(), 0); // preset inválido → por defecto
         let bands: Vec<u8> = p.eq_custom.unwrap().iter().map(|b| b.get()).collect();
         assert_eq!(bands, [40, 0, 20, 20, 20, 20, 20, 20, 20, 20]);
+    }
+
+    fn state_con_preset(preset: u8) -> StateDump {
+        let mut b = vec![6, 0x20, 0, 29, 2, 0, preset];
+        b.extend([20, 26, 21, 21, 21, 20, 20, 29, 19, 23]);
+        b.extend([7, 0, 2, 100, 58, 80, 0, 45, 100]);
+        b.resize(protocol::consts::PACKET_LEN, 0);
+        StateDump::parse(&b).unwrap()
+    }
+
+    #[test]
+    fn las_bandas_del_dump_son_la_curva_custom_con_cualquier_preset() {
+        let p = Profile::from_state("x", &state_con_preset(12));
+        assert_eq!(p.eq_preset.get(), 12);
+        assert_eq!(p.eq_custom.unwrap()[1].get(), 26);
     }
 
     #[test]

@@ -294,6 +294,15 @@ pub const HEADPHONES: Icon = Icon {
     d: "M4 15v-3a8 8 0 0 1 16 0v3R3 14 4 6 1.5R17 14 4 6 1.5",
     stroke: 1.8,
 };
+/// Auriculares tachados: sin conexión.
+pub const HEADPHONES_OFF: Icon = Icon {
+    d: "M4 15v-3a8 8 0 0 1 16 0v3R3 14 4 6 1.5R17 14 4 6 1.5M3 3L21 21",
+    stroke: 1.8,
+};
+/// Almohadillas del icono de auriculares (x, y, ancho, alto, radio en la caja de 24),
+/// para rellenarlas cuando están conectados.
+pub const HEADPHONE_CUPS: [(f32, f32, f32, f32, f32); 2] =
+    [(3.0, 14.0, 4.0, 6.0, 1.5), (17.0, 14.0, 4.0, 6.0, 1.5)];
 pub const APPS: Icon = Icon {
     d: "R4 4 6 6 2R14 4 6 6 2R4 14 6 6 2R14 14 6 6 2",
     stroke: 1.8,
@@ -341,10 +350,11 @@ pub const MIC: Icon = Icon {
 };
 
 /// Todos, para los tests.
-pub const ALL: [Icon; 14] = [
+pub const ALL: [Icon; 15] = [
     MIX,
     EQUALIZER,
     HEADPHONES,
+    HEADPHONES_OFF,
     APPS,
     PROFILES,
     SETTINGS,

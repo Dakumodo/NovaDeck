@@ -428,6 +428,14 @@ impl Layout {
     }
 }
 
+/// Almohadillas del icono de auriculares dibujado en `r` (cuadrado).
+fn cup_rects(r: Rect) -> [Rect; 2] {
+    let side = r.w.min(r.h);
+    let k = side / 24.0;
+    let (x0, y0) = (r.center_x() - side / 2.0, r.center_y() - side / 2.0);
+    icon::HEADPHONE_CUPS.map(|(x, y, w, h, _)| Rect::new(x0 + x * k, y0 + y * k, w * k, h * k))
+}
+
 // --- Sección ---------------------------------------------------------------------------
 
 pub struct Auriculares {
@@ -610,11 +618,18 @@ impl View for Auriculares {
         let s = (l.illus.w.min(l.illus.h) * 0.5).max(0.0);
         if s > 8.0 {
             let cy = l.illus.center_y() - if on { 0.0 } else { 10.0 };
-            c.icon(
-                &icon::HEADPHONES,
-                Rect::centered(l.illus.center_x(), cy, s, s),
-                if on { GRIP } else { DIM },
-            );
+            let r = Rect::centered(l.illus.center_x(), cy, s, s);
+            // Encendidos: almohadillas rellenas. Apagados o sin base: tachados.
+            let headset_on = on && self.state.headset.is_some_and(|h| h.connected);
+            if headset_on {
+                c.icon(&icon::HEADPHONES, r, GRIP);
+                let radius = icon::HEADPHONE_CUPS[0].4 * s / 24.0;
+                for cup in cup_rects(r) {
+                    c.fill(cup, radius, GRIP);
+                }
+            } else {
+                c.icon(&icon::HEADPHONES_OFF, r, DIM);
+            }
             if !on && l.illus.h > 60.0 {
                 c.text(
                     "Sin conexión con la base",
@@ -1137,5 +1152,15 @@ mod tests {
         b.focus = Ctl::Ambient;
         b.key(Key::Tab, false);
         assert_eq!(b.focus, Ctl::Sidetone); // la transparencia no está visible
+    }
+
+    #[test]
+    fn las_almohadillas_caen_dentro_del_icono() {
+        let r = Rect::new(100.0, 50.0, 120.0, 120.0);
+        let cups = cup_rects(r);
+        for cup in cups {
+            assert!(r.contains(cup.x, cup.y) && r.contains(cup.right(), cup.bottom()));
+        }
+        assert!(cups[0].right() < r.center_x() && cups[1].x > r.center_x());
     }
 }

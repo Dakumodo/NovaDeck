@@ -12,7 +12,8 @@ use std::sync::Arc;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
@@ -437,6 +438,61 @@ impl Canvas<'_> {
         };
         // SAFETY: dentro de BeginDraw/EndDraw.
         unsafe { self.rt.DrawRoundedRectangle(&rr, self.brush, width, None) };
+    }
+
+    /// Geometría de tramos rectos por `pts` (cerrada y rellenable si `closed`).
+    fn path(&self, pts: &[(f32, f32)], closed: bool) -> Option<ID2D1PathGeometry> {
+        let (&(x0, y0), rest) = pts.split_first()?;
+        // SAFETY: geometría y sumidero recién creados; los puntos son locales.
+        unsafe {
+            let g = self.shared.d2d.CreatePathGeometry().ok()?;
+            let sink = g.Open().ok()?;
+            let begin = if closed {
+                D2D1_FIGURE_BEGIN_FILLED
+            } else {
+                D2D1_FIGURE_BEGIN_HOLLOW
+            };
+            sink.BeginFigure(pt(x0, y0), begin);
+            for &(x, y) in rest {
+                sink.AddLine(pt(x, y));
+            }
+            sink.EndFigure(if closed {
+                D2D1_FIGURE_END_CLOSED
+            } else {
+                D2D1_FIGURE_END_OPEN
+            });
+            sink.Close().ok()?;
+            Some(g)
+        }
+    }
+
+    /// Línea quebrada por `pts`, de `width` DIPs, con uniones redondeadas.
+    pub fn polyline(&self, pts: &[(f32, f32)], width: f32, c: Color) {
+        if pts.len() < 2 {
+            return;
+        }
+        let Some(g) = self.path(pts, false) else {
+            return;
+        };
+        self.use_color(c);
+        // SAFETY: dentro de BeginDraw/EndDraw.
+        unsafe {
+            self.rt
+                .DrawGeometry(&g, self.brush, width, &self.shared.round)
+        };
+    }
+
+    /// Polígono relleno con vértices `pts`.
+    pub fn fill_polygon(&self, pts: &[(f32, f32)], c: Color) {
+        if pts.len() < 3 {
+            return;
+        }
+        let Some(g) = self.path(pts, true) else {
+            return;
+        };
+        self.use_color(c);
+        // SAFETY: dentro de BeginDraw/EndDraw.
+        unsafe { self.rt.FillGeometry(&g, self.brush, None) };
     }
 
     /// Icono de trazo escalado a `r` (cuadrado: la caja de 24 ocupa el lado menor).

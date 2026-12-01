@@ -470,6 +470,31 @@ fn icon_slot(zone: Rect, size: f32, gap: f32, per_row: usize, total: usize, idx:
     Rect::new(x, cy - size / 2.0, size, size)
 }
 
+/// Hueco "…" de las apps que no caben, si sobran.
+fn overflow_rect(zone: Rect, n: usize, narrow: bool) -> Option<Rect> {
+    match apps_view(zone, n, narrow) {
+        AppsView::List { shown, more } if more > 0 => Some(Rect::new(
+            zone.x,
+            zone.y + shown as f32 * APP_ROW_H,
+            zone.w,
+            APP_ROW_H,
+        )),
+        AppsView::Icons {
+            size,
+            gap,
+            per_row,
+            shown,
+            more,
+        } if more > 0 => Some(icon_slot(zone, size, gap, per_row, shown + 1, shown).inset(-3.0)),
+        _ => None,
+    }
+}
+
+/// Margen interior de la tarjeta de las apps que no caben, y separación con la ventana.
+const CARD_PAD: f32 = 4.0;
+const CARD_MARGIN: f32 = 8.0;
+const CARD_MIN_W: f32 = 150.0;
+
 // --- Pantalla -----------------------------------------------------------------------
 
 /// Una app pulsada con el ratón: se vuelve arrastre al alejarse más de
@@ -486,6 +511,8 @@ pub struct Mezcla {
     model: Model,
     layout: Layout,
     drag_chip: Option<ChipDrag>,
+    /// Canal con la tarjeta de las apps que no caben abierta.
+    overflow: Option<usize>,
 }
 
 impl Mezcla {
@@ -494,6 +521,7 @@ impl Mezcla {
             model: Model::new(state),
             layout: Layout::new(PREFERRED.0, PREFERRED.1),
             drag_chip: None,
+            overflow: None,
         }
     }
 
@@ -503,7 +531,86 @@ impl Mezcla {
 
     /// Estado nuevo desde fuera. Devuelve si cambia lo que se ve.
     pub fn set_state(&mut self, new: MixState) -> bool {
-        self.model.set_state(new)
+        let changed = self.model.set_state(new);
+        // Si ya caben todas, la tarjeta sobra.
+        if self.overflow.is_some_and(|i| self.hidden(i) == 0) {
+            self.overflow = None;
+        }
+        changed
+    }
+
+    /// Apps del canal `i` que se ven en su tira.
+    fn visible(&self, i: usize) -> usize {
+        let l = &self.layout;
+        chip_rects(l.apps_zone(i), self.model.state.apps[i].len(), l.narrow()).len()
+    }
+
+    fn hidden(&self, i: usize) -> usize {
+        self.model.state.apps[i].len() - self.visible(i)
+    }
+
+    /// Tarjeta con las apps del canal `i` que no caben: encima de su zona de apps (o
+    /// debajo si no cabe), dentro de la ventana. Con muchísimas apps se recorta.
+    fn overflow_card(&self, i: usize) -> Rect {
+        let l = &self.layout;
+        let max_rows = ((l.height - 2.0 * (CARD_MARGIN + CARD_PAD)) / APP_ROW_H).floor() as usize;
+        let rows = self.hidden(i).min(max_rows.max(1));
+        let h = rows as f32 * APP_ROW_H + 2.0 * CARD_PAD;
+        let strip = l.strip(i);
+        let w = (strip.w - 8.0).max(CARD_MIN_W);
+        let x = (strip.center_x() - w / 2.0).clamp(CARD_MARGIN, l.width - CARD_MARGIN - w);
+        let zone = l.apps_zone(i);
+        let above = zone.y - CARD_PAD - h;
+        let y = if above >= CARD_MARGIN {
+            above
+        } else {
+            (zone.bottom() + CARD_PAD)
+                .min(l.height - CARD_MARGIN - h)
+                .max(CARD_MARGIN)
+        };
+        Rect::new(x, y, w, h)
+    }
+
+    /// Filas de la tarjeta del canal `i`, una por app oculta (en orden).
+    fn card_rows(&self, i: usize) -> Vec<Rect> {
+        let card = self.overflow_card(i);
+        let rows = ((card.h - 2.0 * CARD_PAD) / APP_ROW_H).round() as usize;
+        (0..rows)
+            .map(|r| {
+                Rect::new(
+                    card.x + CARD_PAD,
+                    card.y + CARD_PAD + r as f32 * APP_ROW_H,
+                    card.w - 2.0 * CARD_PAD,
+                    APP_ROW_H,
+                )
+            })
+            .collect()
+    }
+
+    /// Canal y posición de la app bajo `(x, y)`: en la tarjeta abierta o en las tiras.
+    fn chip_under(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        if let Some(i) = self.overflow {
+            let first = self.visible(i);
+            return self
+                .card_rows(i)
+                .iter()
+                .position(|r| r.contains(x, y))
+                .map(|k| (i, first + k));
+        }
+        self.layout.chip_at(&self.model.state.apps, x, y)
+    }
+
+    /// Con el teclado: si la marcada no cabe en su tira, se abre su tarjeta; si se mueve
+    /// a otro canal, se cierra la del anterior.
+    fn sync_overflow(&mut self) {
+        let Control::Apps(i) = self.model.focus else {
+            return;
+        };
+        if self.model.selected_hidden(i, self.visible(i)) {
+            self.overflow = Some(i);
+        } else if self.overflow.is_some_and(|j| j != i) {
+            self.overflow = None;
+        }
     }
 
     /// Órdenes pendientes del usuario, en orden.
@@ -530,7 +637,7 @@ impl Mezcla {
 
     /// Pulsar sobre una app: la marca y empieza un posible arrastre.
     fn press_chip(&mut self, x: f32, y: f32) -> bool {
-        let Some((i, k)) = self.layout.chip_at(&self.model.state.apps, x, y) else {
+        let Some((i, k)) = self.chip_under(x, y) else {
             return false;
         };
         let exe = self.model.state.apps[i][k].exe.clone();
@@ -550,6 +657,7 @@ impl Mezcla {
         if !d.moving {
             return false;
         }
+        self.overflow = None;
         // El canal de origen se busca ahora: la lista puede haber cambiado a mitad.
         let from = self.model.find_app(&d.exe).map(|(i, _)| i);
         if let (Some(from), Some(to)) = (from, self.layout.strip_at(x, y)) {
@@ -596,17 +704,35 @@ impl View for Mezcla {
             let (r, radius) = self.layout.focus_rect(m.focus);
             c.stroke(r, radius, 2.0, ACCENT);
         }
+        self.paint_overflow(c);
         self.paint_chip_drag(c);
     }
 
     fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        // Tarjeta abierta: dentro, solo sus apps; fuera, se cierra.
+        if let Some(i) = self.overflow
+            && self.overflow_card(i).contains(x, y)
+        {
+            self.press_chip(x, y);
+            return true;
+        }
+        let l = &self.layout;
+        let apps = &self.model.state.apps;
+        if let Some(i) = (0..4).find(|&i| {
+            overflow_rect(l.apps_zone(i), apps[i].len(), l.narrow())
+                .is_some_and(|r| r.contains(x, y))
+        }) {
+            self.overflow = (self.overflow != Some(i)).then_some(i);
+            return true;
+        }
+        let closed = self.overflow.take().is_some();
         if self.press_chip(x, y) {
             return true;
         }
         // Un clic fuera de las apps desmarca la marcada.
         let deselected = self.model.selected.take().is_some();
         let Some(ctl) = self.layout.hit(x, y).filter(|&c| self.model.enabled(c)) else {
-            return deselected;
+            return deselected || closed;
         };
         self.model.focus = ctl;
         self.model.show_focus = false;
@@ -655,10 +781,14 @@ impl View for Mezcla {
     }
 
     fn key(&mut self, key: Key, shift: bool) -> bool {
-        if key == Key::Escape && self.drag_chip.take().is_some() {
+        if key == Key::Escape && (self.drag_chip.take().is_some() || self.overflow.take().is_some())
+        {
             return true;
         }
-        self.model.key(&ORDER, key, shift)
+        let changed = self.model.key(&ORDER, key, shift);
+        let before = self.overflow;
+        self.sync_overflow();
+        changed || before != self.overflow
     }
 }
 
@@ -1143,11 +1273,11 @@ impl Mezcla {
                 if more > 0 {
                     let y = zone.y + shown as f32 * APP_ROW_H;
                     c.text(
-                        &format!("+{more} más"),
-                        Rect::new(zone.x + 24.0, y, zone.w - 24.0, APP_ROW_H),
-                        Font::Small,
-                        TEXT_3,
-                        Align::Left,
+                        "…",
+                        Rect::new(zone.x + 4.0, y, 24.0, APP_ROW_H),
+                        Font::Label,
+                        TEXT_2,
+                        Align::Center,
                     );
                 }
             }
@@ -1164,13 +1294,7 @@ impl Mezcla {
                     if let Some(app) = apps[..shown].get(idx) {
                         Self::app_icon(c, app, r, color);
                     } else {
-                        c.text(
-                            &format!("+{more}"),
-                            r.inset(-4.0),
-                            Font::Tiny,
-                            TEXT_2,
-                            Align::Center,
-                        );
+                        c.text("…", r.inset(-4.0), Font::Label, TEXT_2, Align::Center);
                     }
                 }
             }
@@ -1191,6 +1315,32 @@ impl Mezcla {
         if let Some(r) = chip_rects(l.apps_zone(i), apps.len(), l.narrow()).get(k) {
             let ring = r.inset(-2.0);
             c.stroke(ring, (ring.h / 2.0).min(8.0), 2.0, ACCENT);
+        }
+    }
+
+    /// Tarjeta abierta con las apps que no caben, encima de todo.
+    fn paint_overflow(&self, c: &Canvas<'_>) {
+        let Some(i) = self.overflow else { return };
+        let card = self.overflow_card(i);
+        c.fill(card, 10.0, RAISED);
+        c.stroke(card, 10.0, 1.0, BORDER);
+        let apps = &self.model.state.apps[i];
+        let color = channel_color(Channel::ALL[i]);
+        let first = self.visible(i);
+        let selected = self.model.selected.as_deref();
+        for (row, app) in self.card_rows(i).into_iter().zip(&apps[first..]) {
+            let cy = row.center_y();
+            Self::app_icon(c, app, Rect::centered(row.x + 12.0, cy, 16.0, 16.0), color);
+            c.text(
+                &app.name,
+                Rect::new(row.x + 26.0, row.y, row.w - 30.0, row.h),
+                Font::Small,
+                TEXT_2,
+                Align::Left,
+            );
+            if selected.is_some_and(|exe| exe.eq_ignore_ascii_case(&app.exe)) {
+                c.stroke(row, 8.0, 2.0, ACCENT);
+            }
         }
     }
 
@@ -1863,5 +2013,119 @@ mod tests {
         m.model.focus = Control::Mute(2);
         m.key(Key::Tab, false);
         assert_eq!(m.model.focus, Control::Fader(3)); // Media no tiene apps
+    }
+
+    // --- Apps que no caben ---
+
+    /// 12 apps en el canal `i`, en una ventana mínima: no caben todas.
+    fn muchas(i: usize) -> Mezcla {
+        let mut s = con_apps();
+        s.apps[i] = (0..12)
+            .map(|k| AppChip::named(format!("App{k:02}")))
+            .collect();
+        let mut m = Mezcla::new(s);
+        m.resize(MINIMUM.0, MINIMUM.1);
+        m
+    }
+
+    fn visibles(m: &Mezcla, i: usize) -> usize {
+        let l = &m.layout;
+        chip_rects(l.apps_zone(i), m.state().apps[i].len(), l.narrow()).len()
+    }
+
+    fn abrir(m: &mut Mezcla, i: usize) {
+        let l = &m.layout;
+        let r = overflow_rect(l.apps_zone(i), m.state().apps[i].len(), l.narrow()).unwrap();
+        assert!(m.mouse_down(r.center_x(), r.center_y()));
+        m.mouse_up(r.center_x(), r.center_y());
+    }
+
+    /// Centro de la fila `row` de la tarjeta abierta del canal `i`.
+    fn fila(m: &Mezcla, i: usize, row: usize) -> (f32, f32) {
+        let r = m.card_rows(i)[row];
+        (r.center_x(), r.center_y())
+    }
+
+    #[test]
+    fn el_hueco_que_sobra_abre_las_apps_ocultas() {
+        let mut m = muchas(0);
+        let v = visibles(&m, 0);
+        assert!(v < 12);
+        abrir(&mut m, 0);
+        assert_eq!(m.overflow, Some(0));
+        let (x, y) = fila(&m, 0, 0);
+        assert_eq!(m.chip_under(x, y), Some((0, v)));
+    }
+
+    #[test]
+    fn arrastrar_desde_la_tarjeta_asigna_y_la_cierra() {
+        let mut m = muchas(0);
+        let v = visibles(&m, 0);
+        abrir(&mut m, 0);
+        let desde = fila(&m, 0, 0);
+        let chat = centro(m.layout.strip(1));
+        arrastrar(&mut m, desde, chat);
+        assert_eq!(
+            m.take_commands(),
+            [assign(&format!("App{v:02}"), Channel::Chat)]
+        );
+        assert_eq!(m.overflow, None);
+    }
+
+    #[test]
+    fn escape_cierra_la_tarjeta_antes_de_desmarcar() {
+        let mut m = muchas(0);
+        abrir(&mut m, 0);
+        let (x, y) = fila(&m, 0, 0);
+        m.mouse_down(x, y);
+        m.mouse_up(x, y);
+        assert!(m.model.selected.is_some());
+        m.key(Key::Escape, false);
+        assert_eq!(m.overflow, None);
+        assert!(m.model.selected.is_some());
+        m.key(Key::Escape, false);
+        assert_eq!(m.model.selected, None);
+    }
+
+    #[test]
+    fn con_flechas_se_llega_a_las_ocultas_y_se_abre_sola() {
+        let mut m = muchas(0);
+        let v = visibles(&m, 0);
+        m.model.focus = Control::Mute(0);
+        m.key(Key::Tab, false);
+        assert_eq!(m.model.selected.as_deref(), Some("App00"));
+        for _ in 0..v {
+            m.key(Key::Down, false);
+        }
+        let esperada = format!("App{v:02}");
+        assert_eq!(m.model.selected.as_deref(), Some(esperada.as_str()));
+        assert_eq!(m.overflow, Some(0));
+    }
+
+    #[test]
+    fn un_clic_fuera_cierra_la_tarjeta() {
+        let mut m = muchas(0);
+        abrir(&mut m, 0);
+        m.mouse_down(5.0, 5.0);
+        assert_eq!(m.overflow, None);
+    }
+
+    #[test]
+    fn la_tarjeta_cabe_en_la_ventana() {
+        for (w, h) in [MINIMUM, PREFERRED, (2560.0, 1380.0)] {
+            let mut m = muchas(3);
+            m.resize(w, h);
+            let n = m.state().apps[3].len();
+            if overflow_rect(m.layout.apps_zone(3), n, m.layout.narrow()).is_none() {
+                continue; // en grande caben todas
+            }
+            abrir(&mut m, 3);
+            let card = m.overflow_card(3);
+            let ventana = Rect::new(0.0, 0.0, m.layout.width, m.layout.height);
+            assert!(
+                ventana.contains(card.x, card.y) && ventana.contains(card.right(), card.bottom()),
+                "{w}x{h}: {card:?}"
+            );
+        }
     }
 }

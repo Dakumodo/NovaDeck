@@ -317,6 +317,17 @@ impl Model {
         true
     }
 
+    /// La app marcada está en el canal `i` pero fuera de las `visible` primeras (no cabe
+    /// en su tira).
+    pub fn selected_hidden(&self, i: usize, visible: usize) -> bool {
+        self.selected.as_deref().is_some_and(|exe| {
+            self.state.apps[i]
+                .iter()
+                .position(|a| a.exe.eq_ignore_ascii_case(exe))
+                .is_some_and(|k| k >= visible)
+        })
+    }
+
     /// ↑/↓ en las apps del canal `i`: marca la anterior o la siguiente (sin salir).
     fn step_selected(&mut self, i: usize, back: bool) -> bool {
         let list = &self.state.apps[i];

@@ -243,6 +243,13 @@ impl Layout {
         Rect::centered(s.center_x(), self.note_rect(i).bottom() + 25.0, w, 30.0)
     }
 
+    /// Botón "+" del canal: esquina de arriba a la derecha de la tira (junto al icono del
+    /// canal no pisa nada a ningún tamaño; al lado de "Silenciar" no cabe).
+    fn add_button(&self, i: usize) -> Rect {
+        let s = self.strip(i);
+        Rect::new(s.right() - 8.0 - 22.0, s.y + 8.0, 22.0, 22.0)
+    }
+
     /// Zona de las apps del canal: `app_rows` filas bajo el botón de silencio.
     fn apps_zone(&self, i: usize) -> Rect {
         let s = self.strip(i);
@@ -316,13 +323,11 @@ impl Layout {
             Control::Master => (self.meter_hit(), 22.0),
             Control::Fader(i) => (self.fader_hit(i), 14.0),
             Control::Mute(i) => (self.mute_button(i).inset(-4.0), 19.0),
+            Control::AddApp(i) => (self.add_button(i).inset(-3.0), 14.0),
             Control::Crossfader => (self.cross_hit(), 14.0),
             Control::Mic => (self.mic_hit().inset(-4.0), 10.0),
-            // Las apps muestran su propia marca (anillo en la app marcada); el "+" depende
-            // de cuántas apps hay y lo pone Mezcla.
-            Control::OpenMain | Control::Apps(_) | Control::AddApp(_) => {
-                (Rect::new(0.0, 0.0, 0.0, 0.0), 0.0)
-            }
+            // Las apps muestran su propia marca (anillo en la app marcada).
+            Control::OpenMain | Control::Apps(_) => (Rect::new(0.0, 0.0, 0.0, 0.0), 0.0),
         }
     }
 
@@ -349,6 +354,9 @@ impl Layout {
         for i in 0..4 {
             if self.mute_button(i).contains(x, y) {
                 return Some(Control::Mute(i));
+            }
+            if self.add_button(i).contains(x, y) {
+                return Some(Control::AddApp(i));
             }
             if self.fader_hit(i).contains(x, y) {
                 return Some(Control::Fader(i));
@@ -381,13 +389,16 @@ impl Layout {
     }
 }
 
-/// Cómo se muestran las apps de un canal en su zona. Detrás de las apps siempre va el
-/// botón "+" (y, si no caben todas, antes de él el hueco "…").
+/// Cómo se muestran las apps de un canal en su zona.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AppsView {
-    /// Una fila por app (icono + nombre). `more` > 0: fila "…" antes de la del "+".
-    List { shown: usize, more: usize },
-    /// Solo iconos de `size` en filas de `per_row`. `more` > 0: hueco "…" antes del "+".
+    Empty,
+    /// Una fila por app (icono + nombre). `more` > 0: última fila "+N más".
+    List {
+        shown: usize,
+        more: usize,
+    },
+    /// Solo iconos de `size` en filas de `per_row`. `more` > 0: último hueco "+N".
     Icons {
         size: f32,
         gap: f32,
@@ -397,54 +408,19 @@ enum AppsView {
     },
 }
 
-impl AppsView {
-    /// Huecos ocupados: apps visibles, "…" si sobran y "+".
-    fn slots(self) -> usize {
-        let (shown, more) = match self {
-            Self::List { shown, more } | Self::Icons { shown, more, .. } => (shown, more),
-        };
-        shown + usize::from(more > 0) + 1
-    }
-
-    /// Rect del hueco `idx`: la fila entera en modo lista, el icono en modo solo iconos.
-    fn slot(self, zone: Rect, idx: usize) -> Rect {
-        match self {
-            Self::List { .. } => {
-                Rect::new(zone.x, zone.y + idx as f32 * APP_ROW_H, zone.w, APP_ROW_H)
-            }
-            Self::Icons {
-                size, gap, per_row, ..
-            } => icon_slot(zone, size, gap, per_row, self.slots(), idx),
-        }
-    }
-
-    fn shown(self) -> usize {
-        match self {
-            Self::List { shown, .. } | Self::Icons { shown, .. } => shown,
-        }
-    }
-
-    fn more(self) -> usize {
-        match self {
-            Self::List { more, .. } | Self::Icons { more, .. } => more,
-        }
-    }
-}
-
-/// Lo que crecen las zonas de clic de "…" y "+" en modo iconos: la mitad de la
-/// separación pequeña, para que se toquen sin pisarse.
-const ICON_HIT_PAD: f32 = 1.5;
-
 /// Icono grande y pequeño del modo solo iconos (tamaño, separación).
 const ICONS_BIG: (f32, f32) = (20.0, 4.0);
 const ICONS_SMALL: (f32, f32) = (14.0, 3.0);
 
-/// Elige cómo mostrar `n` apps más el "+": con nombre si hay ancho y caben (o hay filas
-/// para "…" y "+"); si no, solo iconos; si tampoco, iconos pequeños.
+/// Elige cómo mostrar `n` apps: con nombre si hay ancho y caben (o hay filas para
+/// "+N más"); si no, solo iconos; si tampoco, iconos pequeños.
 fn apps_view(zone: Rect, n: usize, narrow: bool) -> AppsView {
+    if n == 0 {
+        return AppsView::Empty;
+    }
     let rows = ((zone.h / APP_ROW_H).round() as usize).max(1);
-    if !narrow && (n < rows || rows >= 3) {
-        let shown = if n < rows { n } else { rows - 2 };
+    if !narrow && (n <= rows || rows >= 2) {
+        let shown = if n <= rows { n } else { rows - 1 };
         return AppsView::List {
             shown,
             more: n - shown,
@@ -454,7 +430,7 @@ fn apps_view(zone: Rect, n: usize, narrow: bool) -> AppsView {
         |(size, gap): (f32, f32)| (((zone.w + gap) / (size + gap)).floor() as usize).max(1);
     for (size, gap) in [ICONS_BIG, ICONS_SMALL] {
         let per_row = per_row((size, gap));
-        if n < per_row * rows {
+        if n <= per_row * rows {
             return AppsView::Icons {
                 size,
                 gap,
@@ -466,7 +442,7 @@ fn apps_view(zone: Rect, n: usize, narrow: bool) -> AppsView {
     }
     let (size, gap) = ICONS_SMALL;
     let per_row = per_row(ICONS_SMALL);
-    let shown = (per_row * rows).saturating_sub(2);
+    let shown = per_row * rows - 1;
     AppsView::Icons {
         size,
         gap,
@@ -476,10 +452,27 @@ fn apps_view(zone: Rect, n: usize, narrow: bool) -> AppsView {
     }
 }
 
-/// Rect de cada una de las `n` apps **visibles** de una zona.
+/// Rect de cada una de las `n` apps **visibles** de una zona (sin el hueco de las que no
+/// caben): la fila entera en modo lista, el icono en modo solo iconos.
 fn chip_rects(zone: Rect, n: usize, narrow: bool) -> Vec<Rect> {
-    let v = apps_view(zone, n, narrow);
-    (0..v.shown()).map(|k| v.slot(zone, k)).collect()
+    match apps_view(zone, n, narrow) {
+        AppsView::Empty => Vec::new(),
+        AppsView::List { shown, .. } => (0..shown)
+            .map(|k| Rect::new(zone.x, zone.y + k as f32 * APP_ROW_H, zone.w, APP_ROW_H))
+            .collect(),
+        AppsView::Icons {
+            size,
+            gap,
+            per_row,
+            shown,
+            more,
+        } => {
+            let total = shown + usize::from(more > 0);
+            (0..shown)
+                .map(|idx| icon_slot(zone, size, gap, per_row, total, idx))
+                .collect()
+        }
+    }
 }
 
 /// Hueco `idx` (de `total`) en modo solo iconos: filas centradas.
@@ -494,20 +487,21 @@ fn icon_slot(zone: Rect, size: f32, gap: f32, per_row: usize, total: usize, idx:
 
 /// Hueco "…" de las apps que no caben, si sobran.
 fn overflow_rect(zone: Rect, n: usize, narrow: bool) -> Option<Rect> {
-    let v = apps_view(zone, n, narrow);
-    (v.more() > 0).then(|| match v {
-        AppsView::List { .. } => v.slot(zone, v.shown()),
-        AppsView::Icons { .. } => v.slot(zone, v.shown()).inset(-ICON_HIT_PAD),
-    })
-}
-
-/// Botón "+" de la zona: el último hueco, detrás de las apps (y del "…").
-fn add_rect(zone: Rect, n: usize, narrow: bool) -> Rect {
-    let v = apps_view(zone, n, narrow);
-    let r = v.slot(zone, v.slots() - 1);
-    match v {
-        AppsView::List { .. } => r,
-        AppsView::Icons { .. } => r.inset(-ICON_HIT_PAD),
+    match apps_view(zone, n, narrow) {
+        AppsView::List { shown, more } if more > 0 => Some(Rect::new(
+            zone.x,
+            zone.y + shown as f32 * APP_ROW_H,
+            zone.w,
+            APP_ROW_H,
+        )),
+        AppsView::Icons {
+            size,
+            gap,
+            per_row,
+            shown,
+            more,
+        } if more > 0 => Some(icon_slot(zone, size, gap, per_row, shown + 1, shown).inset(-3.0)),
+        _ => None,
     }
 }
 
@@ -563,21 +557,6 @@ impl Mezcla {
         if self.overflow.is_some_and(|i| self.hidden(i) == 0) {
             self.overflow = None;
         }
-    }
-
-    /// Botón "+" del canal `i`, detrás de sus apps.
-    fn add_rect(&self, i: usize) -> Rect {
-        let l = &self.layout;
-        add_rect(l.apps_zone(i), self.model.state.apps[i].len(), l.narrow())
-    }
-
-    /// Control bajo el ratón: los "+" (dependen de las apps) y luego los de la distribución.
-    fn hit(&self, x: f32, y: f32) -> Option<Control> {
-        (0..4)
-            .find(|&i| self.add_rect(i).contains(x, y))
-            .map(Control::AddApp)
-            .or_else(|| self.layout.hit(x, y))
-            .filter(|&c| self.model.enabled(c))
     }
 
     /// Apps del canal `i` que se ven en su tira.
@@ -743,13 +722,7 @@ impl View for Mezcla {
         self.paint_mic(c);
         let m = &self.model;
         if m.show_focus && m.enabled(m.focus) {
-            let (r, radius) = match m.focus {
-                Control::AddApp(i) => {
-                    let b = self.add_rect(i);
-                    (b.inset(-3.0), (b.h / 2.0 + 3.0).min(12.0))
-                }
-                f => self.layout.focus_rect(f),
-            };
+            let (r, radius) = self.layout.focus_rect(m.focus);
             c.stroke(r, radius, 2.0, ACCENT);
         }
         self.paint_overflow(c);
@@ -779,7 +752,7 @@ impl View for Mezcla {
         }
         // Un clic fuera de las apps desmarca la marcada.
         let deselected = self.model.selected.take().is_some();
-        let Some(ctl) = self.hit(x, y) else {
+        let Some(ctl) = self.layout.hit(x, y).filter(|&c| self.model.enabled(c)) else {
             return deselected || closed;
         };
         self.model.focus = ctl;
@@ -801,7 +774,7 @@ impl View for Mezcla {
         if let Some(ctl) = self.model.drag {
             return self.pointer(ctl, x, y);
         }
-        let hover = self.hit(x, y);
+        let hover = self.layout.hit(x, y).filter(|&c| self.model.enabled(c));
         if hover == self.model.hover {
             return false;
         }
@@ -1283,8 +1256,19 @@ impl Mezcla {
         }
 
         // Apps que suenan en el canal.
-        self.paint_apps(c, i, color);
+        self.paint_apps(c, l.apps_zone(i), &self.model.state.apps[i], color);
         self.paint_selected(c, i);
+        // Botón "+": meter un exe en el canal aunque no suene.
+        let b = l.add_button(i);
+        let hover = self.model.hover == Some(Control::AddApp(i));
+        c.fill(b, b.w / 2.0, RAISED);
+        c.text(
+            "+",
+            b,
+            Font::Label,
+            if hover { TEXT } else { TEXT_2 },
+            Align::Center,
+        );
     }
 
     /// Icono de una app, o su inicial en un círculo del color del canal si no tiene.
@@ -1299,45 +1283,53 @@ impl Mezcla {
         }
     }
 
-    fn paint_apps(&self, c: &Canvas<'_>, i: usize, color: Color) {
-        let l = &self.layout;
-        let zone = l.apps_zone(i);
-        let apps = &self.model.state.apps[i];
-        let v = apps_view(zone, apps.len(), l.narrow());
-        let list = matches!(v, AppsView::List { .. });
-        for (k, app) in apps[..v.shown()].iter().enumerate() {
-            let r = v.slot(zone, k);
-            if list {
-                let icon = Rect::centered(r.x + 10.0, r.center_y(), 16.0, 16.0);
-                Self::app_icon(c, app, icon, color);
-                let name = Rect::new(r.x + 24.0, r.y, r.w - 24.0, r.h);
-                c.text(&app.name, name, Font::Small, TEXT_2, Align::Left);
-            } else {
-                Self::app_icon(c, app, r, color);
+    fn paint_apps(&self, c: &Canvas<'_>, zone: Rect, apps: &[AppChip], color: Color) {
+        match apps_view(zone, apps.len(), self.layout.narrow()) {
+            AppsView::Empty => {
+                let row = Rect::new(zone.x, zone.y, zone.w, APP_ROW_H);
+                c.text("Sin apps", row, Font::Small, DIM, Align::Center);
             }
-        }
-        if let Some(r) = overflow_rect(zone, apps.len(), l.narrow()) {
-            let r = if list {
-                Rect::new(r.x + 4.0, r.y, 24.0, r.h)
-            } else {
-                r
-            };
-            c.text("…", r, Font::Label, TEXT_2, Align::Center);
-        }
-        // "+": meter un exe en el canal aunque no suene.
-        let b = self.add_rect(i);
-        let hover = self.model.hover == Some(Control::AddApp(i));
-        let fg = if hover { TEXT } else { TEXT_3 };
-        let circle = if list {
-            Rect::centered(b.x + 10.0, b.center_y(), 18.0, 18.0)
-        } else {
-            Rect::centered(b.center_x(), b.center_y(), 18.0, 18.0)
-        };
-        c.fill(circle, 9.0, if hover { BORDER } else { RAISED });
-        c.text("+", circle, Font::Label, fg, Align::Center);
-        if list {
-            let label = Rect::new(b.x + 24.0, b.y, b.w - 24.0, b.h);
-            c.text("Añadir app", label, Font::Small, fg, Align::Left);
+            AppsView::List { shown, more } => {
+                for (k, app) in apps[..shown].iter().enumerate() {
+                    let y = zone.y + k as f32 * APP_ROW_H;
+                    let cy = y + APP_ROW_H / 2.0;
+                    Self::app_icon(c, app, Rect::centered(zone.x + 10.0, cy, 16.0, 16.0), color);
+                    c.text(
+                        &app.name,
+                        Rect::new(zone.x + 24.0, y, zone.w - 24.0, APP_ROW_H),
+                        Font::Small,
+                        TEXT_2,
+                        Align::Left,
+                    );
+                }
+                if more > 0 {
+                    let y = zone.y + shown as f32 * APP_ROW_H;
+                    c.text(
+                        "…",
+                        Rect::new(zone.x + 4.0, y, 24.0, APP_ROW_H),
+                        Font::Label,
+                        TEXT_2,
+                        Align::Center,
+                    );
+                }
+            }
+            AppsView::Icons {
+                size,
+                gap,
+                per_row,
+                shown,
+                more,
+            } => {
+                let total = shown + usize::from(more > 0);
+                for idx in 0..total {
+                    let r = icon_slot(zone, size, gap, per_row, total, idx);
+                    if let Some(app) = apps[..shown].get(idx) {
+                        Self::app_icon(c, app, r, color);
+                    } else {
+                        c.text("…", r.inset(-4.0), Font::Label, TEXT_2, Align::Center);
+                    }
+                }
+            }
         }
     }
 
@@ -1684,22 +1676,17 @@ mod tests {
 
     #[test]
     fn apps_con_nombre_solo_icono_o_icono_pequeno() {
-        // Detrás de las apps siempre va el "+": ocupa un hueco.
         let ancha = Rect::new(0.0, 0.0, 150.0, 3.0 * APP_ROW_H);
+        assert_eq!(apps_view(ancha, 0, false), AppsView::Empty);
         assert_eq!(
-            apps_view(ancha, 0, false),
-            AppsView::List { shown: 0, more: 0 }
+            apps_view(ancha, 3, false),
+            AppsView::List { shown: 3, more: 0 }
         );
-        assert_eq!(
-            apps_view(ancha, 2, false),
-            AppsView::List { shown: 2, more: 0 }
-        );
-        // Sobran: una con nombre, "…" y "+".
+        // Sobran: dos con nombre y "+3 más".
         assert_eq!(
             apps_view(ancha, 5, false),
-            AppsView::List { shown: 1, more: 4 }
+            AppsView::List { shown: 2, more: 3 }
         );
-        assert_eq!(apps_view(ancha, 5, false).slots(), 3);
         // Una sola fila y varias apps: solo iconos, todos visibles.
         let baja = Rect::new(0.0, 0.0, 150.0, APP_ROW_H);
         assert!(matches!(
@@ -1711,7 +1698,7 @@ mod tests {
                 ..
             }
         ));
-        // Tira estrecha: iconos; si no caben grandes, pequeños; si tampoco, "…".
+        // Tira estrecha: iconos; si no caben grandes, pequeños; si tampoco, "+N".
         let estrecha = Rect::new(0.0, 0.0, 76.0, APP_ROW_H);
         assert!(matches!(
             apps_view(estrecha, 1, true),
@@ -1722,10 +1709,10 @@ mod tests {
             }
         ));
         assert!(matches!(
-            apps_view(estrecha, 3, true),
+            apps_view(estrecha, 4, true),
             AppsView::Icons {
                 size: 14.0,
-                shown: 3,
+                shown: 4,
                 more: 0,
                 ..
             }
@@ -1739,7 +1726,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!((shown + 2, shown + more), (per_row, 9));
+        assert_eq!((shown + 1, shown + more), (per_row, 9));
     }
 
     #[test]
@@ -2179,7 +2166,7 @@ mod tests {
     #[test]
     fn el_boton_mas_pide_elegir_un_exe() {
         let mut m = Mezcla::new(con_apps());
-        let b = m.add_rect(2);
+        let b = m.layout.add_button(2);
         assert!(m.mouse_down(b.center_x(), b.center_y()));
         m.mouse_up(b.center_x(), b.center_y());
         assert_eq!(m.take_commands(), [MixCmd::PickExe(Channel::Media)]);
@@ -2193,30 +2180,18 @@ mod tests {
     }
 
     #[test]
-    fn el_mas_va_al_final_de_la_zona_de_apps() {
+    fn el_boton_mas_cabe_en_la_tira_al_minimo_y_en_grande() {
         for (w, h) in [MINIMUM, PREFERRED, (2560.0, 1380.0)] {
-            for n in [0, 1, 3, 12] {
-                let mut s = con_apps();
-                s.apps[2] = (0..n)
-                    .map(|k| AppChip::named(format!("App{k:02}")))
-                    .collect();
-                let mut m = Mezcla::new(s);
-                m.resize(w, h);
-                let l = &m.layout;
-                let b = m.add_rect(2);
-                let zona = l.apps_zone(2).inset(-4.0);
+            let l = Layout::new(w, h);
+            for i in 0..4 {
+                let b = l.add_button(i);
+                let s = l.strip(i);
                 assert!(
-                    zona.contains(b.x, b.y) && zona.contains(b.right(), b.bottom()),
-                    "{w}x{h}, {n} apps: {b:?}"
+                    s.contains(b.x, b.y) && s.contains(b.right(), b.bottom()),
+                    "{w}x{h}"
                 );
-                // Va detrás de todo: ni pisa una app ni el "…".
-                let mut otros = chip_rects(l.apps_zone(2), n, l.narrow());
-                otros.extend(overflow_rect(l.apps_zone(2), n, l.narrow()));
-                for r in &otros {
-                    let detras =
-                        b.y >= r.bottom() - 0.01 || (b.y < r.bottom() && b.x >= r.right() - 0.01);
-                    assert!(detras, "{w}x{h}, {n} apps: + {b:?} contra {r:?}");
-                }
+                // No pisa el icono del canal (34 de ancho, centrado, de y + 16 a y + 50).
+                assert!(b.x >= s.center_x() + 17.0, "{w}x{h}");
             }
         }
     }
@@ -2237,7 +2212,7 @@ mod tests {
     #[test]
     fn al_agrandar_hasta_que_caben_todas_la_tarjeta_se_cierra() {
         let mut s = con_apps();
-        s.apps[0] = (0..4)
+        s.apps[0] = (0..5)
             .map(|k| AppChip::named(format!("App{k:02}")))
             .collect();
         let mut m = Mezcla::new(s);

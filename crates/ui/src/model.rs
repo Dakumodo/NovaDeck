@@ -13,10 +13,11 @@
 use std::sync::Arc;
 
 use mixer::{Channel, ChannelLevel};
-use protocol::HeadsetStatus;
 use protocol::values::{ChatMix, EqPreset, HeadphoneVolume, MicVolume, StreamMix};
+use protocol::{HeadsetStatus, Setting};
 
 use crate::Key;
+pub use crate::device::{DeviceSettings, Firmware};
 use crate::geom::Pixels;
 use crate::icon::{self, Icon};
 use crate::theme::{AUX, CHAT, Color, GAME, MEDIA};
@@ -86,6 +87,9 @@ pub struct MixState {
     pub headset: Option<HeadsetStatus>,
     pub profile: String,
     pub eq_preset: EqPreset,
+    /// Ajustes del aparato (sección Auriculares). `None` sin base.
+    pub device: Option<DeviceSettings>,
+    pub firmware: Firmware,
 }
 
 impl Default for MixState {
@@ -103,6 +107,8 @@ impl Default for MixState {
             headset: None,
             profile: String::new(),
             eq_preset: EqPreset::clamped(0),
+            device: None,
+            firmware: Firmware::default(),
         }
     }
 }
@@ -135,6 +141,10 @@ pub enum MixCmd {
     },
     /// En esa lista se pidió buscar el `.exe` a mano (diálogo de archivos).
     BrowseExe(Channel),
+    /// Cambiar un ajuste del aparato (sección Auriculares).
+    Device(Setting),
+    /// Se abrió otra sección de la ventana (para recordarla).
+    ShowSection(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

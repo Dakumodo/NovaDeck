@@ -44,7 +44,9 @@ impl Demo {
                 MixCmd::OpenMain
                 | MixCmd::PickExe(_)
                 | MixCmd::PickedApp { .. }
-                | MixCmd::BrowseExe(_) => {}
+                | MixCmd::BrowseExe(_)
+                | MixCmd::Device(_)
+                | MixCmd::ShowSection(_) => {}
             }
         }
         self.screen.set_state(self.state.clone()) || changed

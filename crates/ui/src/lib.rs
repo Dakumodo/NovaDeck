@@ -14,6 +14,7 @@
 
 mod appicon;
 mod autostart;
+pub mod device;
 mod filedlg;
 pub mod geom;
 mod gfx;

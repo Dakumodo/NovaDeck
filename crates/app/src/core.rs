@@ -354,7 +354,9 @@ impl Core {
             | MixCmd::OpenMain
             | MixCmd::PickExe(_)
             | MixCmd::PickedApp { .. }
-            | MixCmd::BrowseExe(_) => {}
+            | MixCmd::BrowseExe(_)
+            | MixCmd::Device(_)
+            | MixCmd::ShowSection(_) => {}
         }
         out
     }

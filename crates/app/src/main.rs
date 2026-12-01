@@ -261,6 +261,8 @@ impl App {
             headset: core.dac.map(|d| d.headset),
             profile: p.name.clone(),
             eq_preset: p.eq_preset,
+            device: None,
+            firmware: Default::default(),
         }
     }
 

@@ -24,7 +24,9 @@ use crate::theme::{
 use crate::widgets::{CROSSFADER_MAX, crossfader_pos_at, crossfader_x, fader_level_at};
 use crate::{Align, Canvas, Font, Key, View};
 
-pub use crate::model::{AppChip, DacLink, MixCmd, MixState, channel_name};
+pub use crate::model::{
+    AppChip, DacLink, DeviceSettings, Firmware, MixCmd, MixState, channel_name,
+};
 
 /// Orden de Tab: general (y su silencio), cada canal (fader, silencio, sus apps y "+"),
 /// ChatMix, micro.

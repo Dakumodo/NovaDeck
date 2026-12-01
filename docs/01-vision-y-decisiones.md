@@ -65,6 +65,7 @@ Jose); instalador MSI, auto-actualización y firma de código en la primera vers
 | D15 | **Avisos con el globo de la bandeja** (`Shell_NotifyIcon` + `NIF_INFO`) (Jose, 2026-11-30; cierra A6) | Nativo, sin WinRT ni registrar un AppUserModelID; Windows 10/11 lo muestra como notificación | Toast WinRT con botones |
 | D16 | **Interfaz adaptable; en grande, crece en proporción** (Jose, 2026-11-30): la ventana abre en el monitor del cursor con su escala, ajustada al área de trabajo y con tamaño mínimo; al redimensionar, los controles se recolocan y alargan y el texto mantiene la escala de Windows. En ventanas estrechas la barra lateral queda solo con iconos y, si aún falta, las tiras se estrechan. En ventanas más grandes que el diseño (1040×646 DIPs) toda la interfaz crece en proporción, como un DPI extra (texto nítido), a escalones de 12,5 %, hasta ocupar ~80 % de la ventana y como mucho ×1,75, para verse igual en 1080p, 1440p o 4K; lo que sobra por la forma de la pantalla se centra (tiras con ancho máximo y alto proporcional). Cambia el "sin zoom" inicial a petición de Jose (2026-11-30) | Funciona igual en 1440p al 150 %, 1080p al 100 % o un portátil al 125 %, y todo queda visible siempre | Zoom de toda la interfaz; scroll horizontal; ancho mínimo grande |
 | D17 | **ChatMix en pantalla: Game a la izquierda, Chat a la derecha** (Jose, 2026-11-30) | Coincide con cómo Jose gira la rueda del DAC | Chat a la izquierda (prototipo de la etapa 0) |
+| D18 | **Las apps se asignan desde Mezcla y solo existen los 4 canales** (Jose, 2026-12-01): arrastrar la miniatura entre tiras, o marcarla y moverla con ←/→; botón "+" por tira para meter un `.exe` que no suena. Sin regla → Game. Desaparecen "sin asignar", "ignorados" y la sección Apps. Diseño: `docs/superpowers/specs/2026-12-01-asignar-apps-design.md` | Es lo que Jose hace en el día a día: ver la app que suena y llevarla a su canal | Sección Apps con tablero de todas las apps conocidas; lista de reglas en Ajustes; menú contextual |
 
 ### Retirada de la app Python
 
@@ -108,8 +109,7 @@ estado del aparato.
 - **Ecualizador**: preset + curva de 10 bandas arrastrable en dB.
 - **Aparato**: ANC/transparencia, sidetone, ganancia, Line Out, Bluetooth, wireless,
   pantalla, LED, auto-apagado, baterías, firmware.
-- **Apps**: sesiones de audio activas con su canal; asignar con un clic o arrastrando a
-  la columna del canal; "todo a Sin asignar"; lista de ignorados.
+- ~~**Apps**~~: descartada por D18; las apps se asignan desde Mezcla.
 - **Perfiles**: crear, duplicar, renombrar, borrar.
 - **Ajustes**: iniciar con Windows, aplicar perfil al arrancar, logs, diagnóstico.
 

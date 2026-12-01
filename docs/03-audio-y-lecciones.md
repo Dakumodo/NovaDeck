@@ -10,12 +10,10 @@ Windows: cada proceso con sesión de audio cae en un **canal** y la app fija el 
 esa sesión.
 
 - Canales: **Game, Chat, Media, Aux** (+ el volumen de micro del DAC, que es aparte).
-- Clasificación de un proceso:
-  1. regla explícita `exe → canal`, si existe;
-  2. si está en la lista de **ignorados**, no se toca nunca;
-  3. si no, va a la **política por defecto**: **Game**, el audio principal del DAC
-     (confirmado por Jose para NovaDeck, 2026-11-30; igual que en Python).
-  "Sin asignar" = la app deja de tocar ese proceso y le devuelve su volumen original.
+- Clasificación de un proceso: regla explícita `exe → canal` si existe; si no, **Game**,
+  el audio principal del DAC (Jose, 2026-11-30). En NovaDeck **no hay** "sin asignar"
+  ni lista de ignorados (D18, 2026-12-01): toda app está en uno de los 4 canales. La
+  versión Python sí los tenía.
 - Ganancia de una sesión = ganancia del canal × (para Game y Chat) ganancia de su lado del
   ChatMix. Media y Aux no los afecta el ChatMix. Canal en mute → 0.
 - **La app no procesa audio** (D14, 2026-11-30): el sonido llega al DAC tal cual y la
@@ -66,7 +64,8 @@ Reglas que lo eliminaron:
   marcado "sucio".
 - Al salir limpiamente, restaurarlos y borrar la marca.
 - Si la app murió sin restaurar, restaurar en el siguiente arranque.
-- Al pasar una app a "Sin asignar" o a ignorados, devolverle su volumen original.
+- (Python) Al pasar una app a "Sin asignar" o a ignorados, devolverle su volumen
+  original. En NovaDeck no aplica (D18).
 
 ## 5. COM / CoreAudio
 
@@ -86,12 +85,13 @@ Reglas que lo eliminaron:
   EQ en uso y la curva personalizada (CUSTOM EQ). **No** guarda el ChatMix ni el master
   (manda el DAC), ni el resto de ajustes del aparato (los recuerda el propio DAC).
 - **Globales** (no por perfil): asignaciones de apps a canales (sin regla → Game; el
-  usuario decide el resto) y lista de ignorados.
+  usuario decide el resto).
 - Los volúmenes originales se guardan **por ejecutable**, no por sesión: Windows recuerda
   el volumen de cada app entre reinicios, así que hay que devolvérselo aunque la app se
   haya reabierto.
 - El usuario espera que **todo** lo que cambia quede guardado sin pulsar "guardar".
-- Siempre hay un perfil activo; cambiar de perfil cambia DAC + mezcla + asignaciones.
+- Siempre hay un perfil activo; cambiar de perfil cambia DAC + mezcla (las asignaciones
+  son globales, no cambian).
 - **El volumen master de auriculares no se guarda nunca**: su fuente de verdad es el DAC.
 - Un cambio hecho **en el propio DAC** (rueda, botones) también debe quedar guardado,
   aunque no haya ninguna ventana abierta.

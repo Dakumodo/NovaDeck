@@ -16,7 +16,7 @@ use mixer::{Channel, Mix, Rules};
 use protocol::values::{ChatMix, HeadphoneVolume};
 use protocol::{Event, HeadsetStatus, Setting, StateDump, SystemDump};
 use store::{Config, Profile, ScreenSettings};
-use ui::device::{device_setting, screen_setting};
+use ui::device::{device_setting, eq_setting, screen_setting};
 use ui::mezcla::{DeviceSettings, Firmware, MixCmd};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -331,6 +331,8 @@ impl Core {
     }
 
     fn on_setting(&mut self, s: Setting, out: &mut Vec<Action>) {
+        // Curva CUSTOM del aparato (ya con `s` aplicado), por si el perfil no la conoce.
+        let live_eq = self.dac.map(|d| d.settings.eq_bands);
         let profile = self.config.active_mut();
         let changed = match s {
             Setting::ChatMix(m) => {
@@ -343,9 +345,13 @@ impl Core {
             // Las bandas son siempre de la curva CUSTOM, sea cual sea el preset.
             Setting::EqBand { band, level } => {
                 let i = usize::from(band.get() - 1);
-                match &mut profile.eq_custom {
-                    Some(custom) => replace(&mut custom[i], level),
-                    None => false, // curva desconocida: se aprende al reconectar
+                match (&mut profile.eq_custom, live_eq) {
+                    (Some(custom), _) => replace(&mut custom[i], level),
+                    (None, Some(live)) => {
+                        profile.eq_custom = Some(live);
+                        true
+                    }
+                    (None, None) => false, // sin base: se aprende al conectar
                 }
             }
             // El master no se guarda nunca: solo se muestra.
@@ -430,6 +436,14 @@ impl Core {
                 }
             }
             MixCmd::Assign { exe, channel } => self.assign(&exe, channel, &mut out),
+            // Preset y bandas de la sección Ecualizador: al DAC, a lo mostrado y al perfil.
+            MixCmd::Device(s) if eq_setting(&s) => {
+                if let Some(d) = &mut self.dac {
+                    out.push(Action::Dac(s));
+                    d.settings.apply(s);
+                    self.on_setting(s, &mut out);
+                }
+            }
             MixCmd::Device(s) if device_setting(&s) => {
                 if let Some(d) = &mut self.dac {
                     out.push(Action::Dac(s));
@@ -806,6 +820,48 @@ mod tests {
         core.config.active_mut().eq_custom = Some([EqLevel::FLAT; 10]);
         assert_eq!(core.on_device(evento(band(30))), [Action::Save]);
         assert_eq!(core.config.active().eq_custom.unwrap()[1].get(), 30);
+    }
+
+    #[test]
+    fn orden_de_banda_va_al_dac_y_al_perfil() {
+        let mut core = Core::new(Config::default(), false);
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(12))));
+        let s = Setting::EqBand {
+            band: EqBandIndex::clamped(3),
+            level: EqLevel::clamped(33),
+        };
+        let a = core.on_ui(MixCmd::Device(s));
+        assert_eq!(a, [Action::Dac(s), Action::Save]);
+        assert_eq!(core.dac.unwrap().settings.eq_bands[2].get(), 33);
+        assert_eq!(core.config.active().eq_custom.unwrap()[2].get(), 33);
+        let p = Setting::EqPreset(EqPreset::CUSTOM);
+        assert_eq!(
+            core.on_ui(MixCmd::Device(p)),
+            [Action::Dac(p), Action::Save]
+        );
+        assert_eq!(core.config.active().eq_preset, EqPreset::CUSTOM);
+        assert_eq!(core.dac.unwrap().settings.eq_preset, EqPreset::CUSTOM);
+    }
+
+    #[test]
+    fn sin_base_las_ordenes_de_eq_no_hacen_nada() {
+        let mut core = Core::new(Config::default(), false);
+        let p = Setting::EqPreset(EqPreset::CUSTOM);
+        assert!(core.on_ui(MixCmd::Device(p)).is_empty());
+    }
+
+    #[test]
+    fn una_banda_con_la_curva_desconocida_la_crea_desde_el_aparato() {
+        let mut core = Core::new(Config::default(), false);
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(12))));
+        core.config.active_mut().eq_custom = None;
+        let s = Setting::EqBand {
+            band: EqBandIndex::clamped(1),
+            level: EqLevel::clamped(5),
+        };
+        assert_eq!(core.on_device(evento(s)), [Action::Save]);
+        let c = core.config.active().eq_custom.unwrap();
+        assert_eq!((c[0].get(), c[1].get()), (5, 26));
     }
 
     #[test]

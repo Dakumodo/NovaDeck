@@ -1,11 +1,11 @@
-//! Estado del aparato que muestra la sección Auriculares (lo que no es mezcla ni EQ), y
-//! qué ajustes se pueden cambiar desde ella.
+//! Estado del aparato que muestran las secciones Auriculares y Ecualizador, y qué
+//! ajustes se pueden cambiar desde cada una.
 
 #![forbid(unsafe_code)]
 
 use protocol::values::{
-    AmbientMode, Battery, BtAutoMute, Gain, HomeScreen, LineOut, MicLed, ScreenBrightness,
-    Sidetone, Timeout, Transparency, WirelessMode,
+    AmbientMode, Battery, BtAutoMute, EqLevel, EqPreset, Gain, HomeScreen, LineOut, MicLed,
+    ScreenBrightness, Sidetone, Timeout, Transparency, WirelessMode,
 };
 use protocol::{BtStatus, HeadsetLink, Setting, StateDump, SystemDump, VersionInfo};
 
@@ -30,6 +30,10 @@ pub struct DeviceSettings {
     /// `None` = la base no tiene batería puesta.
     pub dock_battery: Option<Battery>,
     pub headset_link: HeadsetLink,
+    /// Preset de EQ en uso.
+    pub eq_preset: EqPreset,
+    /// Curva CUSTOM: el DAC la da siempre, sea cual sea el preset (doc 02 §4.11).
+    pub eq_bands: [EqLevel; 10],
 }
 
 impl DeviceSettings {
@@ -52,6 +56,8 @@ impl DeviceSettings {
             home_screen: None,
             dock_battery: system.dock_battery,
             headset_link: system.headset_link,
+            eq_preset: state.eq_preset,
+            eq_bands: state.eq_bands,
         }
     }
 
@@ -79,6 +85,10 @@ impl DeviceSettings {
             Setting::ScreenBrightness(v) => set(&mut self.screen_brightness, Some(v)),
             Setting::ScreenDim(v) => set(&mut self.screen_dim, Some(v)),
             Setting::HomeScreen(v) => set(&mut self.home_screen, Some(v)),
+            Setting::EqPreset(v) => set(&mut self.eq_preset, v),
+            Setting::EqBand { band, level } => {
+                set(&mut self.eq_bands[usize::from(band.get() - 1)], level)
+            }
             _ => false,
         }
     }
@@ -99,6 +109,11 @@ pub fn device_setting(s: &Setting) -> bool {
             | Setting::WirelessMode(_)
             | Setting::AutoOff(_)
     ) || screen_setting(s)
+}
+
+/// Los ajustes que se cambian desde la sección Ecualizador.
+pub fn eq_setting(s: &Setting) -> bool {
+    matches!(s, Setting::EqPreset(_) | Setting::EqBand { .. })
 }
 
 /// Ajustes de la pantalla del DAC (los que NovaDeck recuerda).
@@ -136,7 +151,7 @@ impl Firmware {
 #[cfg(test)]
 mod tests {
     use protocol::consts::PACKET_LEN;
-    use protocol::values::{EqPreset, MicVolume};
+    use protocol::values::{EqBandIndex, EqLevel, EqPreset, MicVolume};
 
     use super::*;
 
@@ -186,9 +201,26 @@ mod tests {
         assert_eq!(d.ambient, AmbientMode::Transparency);
         assert!(!d.apply(Setting::AmbientMode(AmbientMode::Transparency)));
         assert!(!d.apply(Setting::MicVolume(MicVolume::clamped(3))));
-        assert!(!d.apply(Setting::EqPreset(EqPreset::clamped(2))));
         assert!(d.apply(Setting::ScreenBrightness(ScreenBrightness::clamped(7))));
         assert_eq!(d.screen_brightness.map(ScreenBrightness::get), Some(7));
+    }
+
+    #[test]
+    fn eq_desde_el_dump_y_los_avisos() {
+        let (state, system) = dumps();
+        let mut d = DeviceSettings::from_dumps(&state, &system);
+        assert_eq!(d.eq_preset, state.eq_preset);
+        assert_eq!(d.eq_bands, state.eq_bands);
+        assert!(d.apply(Setting::EqPreset(EqPreset::clamped(2))));
+        assert_eq!(d.eq_preset.get(), 2);
+        assert!(d.apply(Setting::EqBand {
+            band: EqBandIndex::clamped(10),
+            level: EqLevel::clamped(0),
+        }));
+        assert_eq!(d.eq_bands[9].get(), 0);
+        let custom = Setting::EqPreset(EqPreset::CUSTOM);
+        assert!(eq_setting(&custom) && !device_setting(&custom));
+        assert!(!eq_setting(&Setting::MicVolume(MicVolume::clamped(3))));
     }
 
     #[test]

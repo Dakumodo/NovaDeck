@@ -986,7 +986,7 @@ impl Auriculares {
 
 #[cfg(test)]
 mod tests {
-    use protocol::values::{Battery, HeadphoneVolume};
+    use protocol::values::{Battery, EqLevel, EqPreset, HeadphoneVolume};
     use protocol::{HeadsetLink, HeadsetStatus};
 
     use super::*;
@@ -1010,6 +1010,8 @@ mod tests {
             home_screen: None,
             dock_battery: Some(Battery::clamped(8)),
             headset_link: HeadsetLink::Connected,
+            eq_preset: EqPreset::CUSTOM,
+            eq_bands: [20, 26, 21, 21, 21, 20, 20, 29, 19, 23].map(EqLevel::clamped),
         }
     }
 

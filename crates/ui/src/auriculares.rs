@@ -164,6 +164,10 @@ const ROW_STACKED: f32 = 50.0;
 const BATTERY_H: f32 = CARD_PAD + 2.0 * 36.0 + FIRMWARE_ROW_H + 10.0;
 /// Alto máximo del mosaico: en ventanas muy altas, lo que sobre queda de margen.
 const BLOCK_MAX_H: f32 = 640.0;
+/// Lo que puede crecer cada fila del mosaico sobre su mínimo (fracción) y la separación
+/// máxima de las filas de una tarjeta (veces la normal): sin espacios desperdigados.
+const ROW_GROW_MAX: f32 = 0.2;
+const ROW_STEP_MAX: f32 = 1.3;
 /// Peso de cada fila del mosaico al repartir el alto que sobra (arriba, la más usada).
 const ROW_WEIGHTS: [f32; 3] = [1.25, 1.0, 1.15];
 /// Alto mínimo de la figura de los auriculares.
@@ -217,10 +221,13 @@ fn dropdown_w(options: &[&str]) -> f32 {
 fn card_rows(card: Rect, items: &[(&'static str, Option<Ctl>)], stacked: bool) -> Vec<Row> {
     let inner_w = card.w - 2.0 * CARD_PAD;
     let x = card.x + CARD_PAD;
-    let top = card.y + CARD_PAD + TITLE_H;
-    // Las filas se reparten el alto de la tarjeta (una tarjeta con menos filas que su
-    // vecina no deja hueco abajo).
-    let step = (card.h - CARD_PAD - TITLE_H - 8.0) / items.len().max(1) as f32;
+    // Las filas se reparten el alto de la tarjeta, con un tope de separación; si sobra,
+    // el grupo queda centrado (una tarjeta con menos filas que su vecina no se estira).
+    let avail_h = card.h - CARD_PAD - TITLE_H - 8.0;
+    let n = items.len().max(1) as f32;
+    let base = if stacked { ROW_STACKED } else { ROW_INLINE };
+    let step = (avail_h / n).min(base * ROW_STEP_MAX);
+    let top = card.y + CARD_PAD + TITLE_H + (avail_h - step * n) / 2.0;
     items
         .iter()
         .enumerate()
@@ -299,7 +306,10 @@ impl Layout {
         let total = avail.h.min(BLOCK_MAX_H).max(fixed.min(avail.h));
         let extra = (total - fixed).max(0.0);
         let weight_sum: f32 = ROW_WEIGHTS.iter().sum();
-        let [h1, h2, h3] = std::array::from_fn(|i| mins[i] + extra * ROW_WEIGHTS[i] / weight_sum);
+        // Cada fila crece como mucho un 20 % sobre lo que pide: lo demás, margen.
+        let [h1, h2, h3] = std::array::from_fn(|i| {
+            mins[i] + (extra * ROW_WEIGHTS[i] / weight_sum).min(mins[i] * ROW_GROW_MAX)
+        });
         let bh = h1 + h2 + h3 + 2.0 * GAP;
         let block = Rect::new(
             avail.x + (avail.w - bw) / 2.0,
@@ -853,11 +863,16 @@ impl View for Auriculares {
         if self.firmware_open && !self.layout.firmware.contains(x, y) {
             self.firmware_open = false;
         }
-        if let Some((_, menu)) = &self.menu {
+        if let Some((open, menu)) = &self.menu {
             if let Some(i) = menu.row_at(self.layout.window(), x, y) {
                 return self.choose(i);
             }
-            self.menu = None; // un clic fuera cierra, y sigue
+            // Otro clic en el mismo desplegable lo cierra; fuera, cierra y sigue.
+            let same = self.layout.hit_rect(*open).contains(x, y);
+            self.menu = None;
+            if same {
+                return true;
+            }
         }
         let Some(c) = self.hit(x, y).filter(|&c| self.enabled(c)) else {
             return true;
@@ -1174,6 +1189,51 @@ mod tests {
         a.key(Key::Escape, false);
         assert!(a.take_commands().is_empty());
         assert!(a.menu.is_none());
+    }
+
+    #[test]
+    fn otro_clic_en_el_desplegable_lo_cierra() {
+        let mut a = seccion(conectado());
+        let (x, y) = centro(a.layout.ctrl(Ctl::Gain));
+        a.mouse_down(x, y);
+        assert!(a.menu.is_some());
+        a.mouse_down(x, y);
+        assert!(a.menu.is_none());
+        assert!(a.take_commands().is_empty());
+        // Clic en otro desplegable con uno abierto: abre ese.
+        a.mouse_down(x, y);
+        let (x2, y2) = centro(a.layout.ctrl(Ctl::Wireless));
+        a.mouse_down(x2, y2);
+        assert_eq!(a.menu.as_ref().map(|(c, _)| *c), Some(Ctl::Wireless));
+    }
+
+    #[test]
+    fn las_filas_no_quedan_desperdigadas() {
+        for (w, h) in [
+            MINIMUM,
+            PREFERRED,
+            (1366.0, 700.0),
+            (1575.0, 849.0),
+            (2560.0, 1380.0),
+        ] {
+            let l = Layout::new(w, h);
+            let tope = |y: f32| y.max(0.0);
+            for pair in l.rows.windows(2) {
+                let (a, b) = (pair[0].label_r, pair[1].label_r);
+                let mismo_card = (a.x - b.x).abs() < 0.5 && b.y > a.y;
+                if mismo_card {
+                    assert!(
+                        tope(b.y - a.y) <= ROW_STACKED * 1.3 + 0.5,
+                        "{w}x{h}: {a:?} → {b:?}"
+                    );
+                }
+            }
+            // Ninguna fila del mosaico crece más de un 20 % sobre lo que necesita.
+            let bt = l.cards[3].1;
+            let stacked = bt.w < INLINE_MIN_W;
+            let step = if stacked { ROW_STACKED } else { ROW_INLINE };
+            assert!(bt.h <= card_h_step(3, step) * 1.2 + 0.5, "{w}x{h}: {bt:?}");
+        }
     }
 
     #[test]

@@ -240,12 +240,12 @@ impl Layout {
         )
     }
 
-    /// Botón "+" del canal: fijo al pie de la tira, centrado, debajo de las apps (no se
-    /// mueve con ellas).
+    /// Botón "+" del canal: fijo al pie de la tira, a la derecha (con el margen de la zona
+    /// de apps), debajo de ellas (no se mueve con ellas).
     fn add_button(&self, i: usize) -> Rect {
         let s = self.strip(i);
         Rect::new(
-            s.center_x() - ADD_SIZE / 2.0,
+            s.right() - 10.0 - ADD_SIZE,
             s.bottom() - ADD_MARGIN - ADD_SIZE,
             ADD_SIZE,
             ADD_SIZE,
@@ -1009,25 +1009,19 @@ impl Mezcla {
 
     fn paint_header(&self, c: &Canvas<'_>) {
         let m = self.layout.main;
+        // Título a la altura de las píldoras (sin subtítulo: Jose ya conoce la app).
+        let cy = m.y + 24.0;
+        let title = "Mezcla";
         c.text(
-            "Mezcla",
-            Rect::new(m.x, m.y, m.w, 28.0),
+            title,
+            Rect::new(m.x, cy - 14.0, m.w, 28.0),
             Font::Title,
             TEXT,
             Align::Left,
         );
-        let sub = "Ajusta cuánto suena cada cosa. Se guarda solo.";
-        c.text(
-            sub,
-            Rect::new(m.x, m.y + 30.0, m.w, 18.0),
-            Font::Body,
-            TEXT_2,
-            Align::Left,
-        );
 
-        // Píldoras a la derecha (perfil y ecualización), si caben junto al texto.
-        let free_x = m.x + c.text_width(sub, Font::Body) + 24.0;
-        let cy = m.y + 24.0;
+        // Píldoras a la derecha (perfil y ecualización), si caben junto al título.
+        let free_x = m.x + c.text_width(title, Font::Title) + 24.0;
         let mut right = m.right();
         let eq = self.model.state.eq_preset.name();
         let eq_w = 14.0 + 16.0 + 8.0 + c.text_width(eq, Font::Body) + 14.0;
@@ -2168,7 +2162,8 @@ mod tests {
                 // Al pie de la tira, debajo de las apps, sin salirse.
                 assert!(b.y >= l.apps_zone(2).bottom() + 4.0, "{w}x{h}");
                 assert!(b.bottom() <= s.bottom() - 6.0, "{w}x{h}");
-                assert!((b.center_x() - s.center_x()).abs() < 0.01);
+                // Alineado a la derecha, con el mismo margen que la zona de apps.
+                assert!((b.right() - l.apps_zone(2).right()).abs() < 0.01);
                 // No depende de cuántas apps hay.
                 assert_eq!(*pos.get_or_insert(b), b, "{w}x{h}, {n} apps");
             }

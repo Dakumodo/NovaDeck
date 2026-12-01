@@ -68,6 +68,7 @@ Jose); instalador MSI, auto-actualización y firma de código en la primera vers
 | D18 | **Las apps se asignan desde Mezcla y solo existen los 4 canales** (Jose, 2026-12-01): arrastrar la miniatura entre tiras, o marcarla y moverla con ←/→; botón "+" por tira para meter un `.exe` que no suena. Sin regla → Game. Desaparecen "sin asignar", "ignorados" y la sección Apps. Diseño: `docs/superpowers/specs/2026-12-01-asignar-apps-design.md` | Es lo que Jose hace en el día a día: ver la app que suena y llevarla a su canal | Sección Apps con tablero de todas las apps conocidas; lista de reglas en Ajustes; menú contextual |
 | D19 | **Silencio del general** (Jose, 2026-12-01): el DAC no tiene comando; NovaDeck manda el mínimo (raw 56, 0 %) y guarda el volumen. Quitar el silencio lo devuelve; la rueda en silencio vuelve a lo guardado + lo subido (el DAC sigue mandando su cuenta desde el mínimo durante el giro y se traduce); al salir se devuelve. En Mezcla y en el panel | Es lo que Jose espera de un botón de silencio | Solo bajar a mano; usar el mute del micro |
 | D20 | **Avisos solo críticos** (Jose, 2026-12-01): base desconectada/reconectada, auriculares conectados/desconectados, batería baja y, una sola vez en total, "sigue en la bandeja". Nada de confirmaciones (p. ej. asignar una app). Tampoco textos de ayuda en la interfaz | Jose ya conoce la app; los avisos de más molestan | Confirmar cada acción con un globo |
+| D21 | **Nombre: NovaDeck** para la app, el exe (`novadeck.exe`) y el repo de GitHub (`Dakumodo/NovaDeck`) (Jose, 2026-12-01; cierra A5) | Es el nombre con el que ya se construyó todo | Un nombre más parecido a Nova Pro Reloaded |
 
 ### Retirada de la app Python
 
@@ -86,7 +87,6 @@ hecho del aparato: no abrir otra herramienta contra el DAC con NovaDeck abierto.
 | # | Pregunta | Mi recomendación |
 |---|---|---|
 | A4 | Distribución de la interfaz | Ver §6: propuesta para discutir antes de programar la UI. |
-| A5 | Nombre de la app, del exe y del repo ("parecido" al anterior) | Pendiente de elegir. |
 
 ## 6. Propuesta inicial de interfaz (no es la de Python)
 

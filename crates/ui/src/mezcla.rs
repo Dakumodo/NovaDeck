@@ -12,6 +12,7 @@
 
 use mixer::Channel;
 
+use crate::controls::{CARD_MARGIN, CARD_MIN_W, CARD_PAD, paint_card, rows_in, rows_in_card};
 use crate::geom::Rect;
 use crate::icon::{self, Icon};
 use crate::model::{
@@ -489,37 +490,6 @@ fn overflow_rect(zone: Rect, n: usize, narrow: bool) -> Option<Rect> {
         _ => None,
     }
 }
-
-/// La tarjeta que contiene estas filas (inversa de [`rows_in`]).
-fn rows_in_card(rows: &[Rect]) -> Rect {
-    let (first, last) = (rows[0], rows[rows.len() - 1]);
-    Rect::new(
-        first.x - CARD_PAD,
-        first.y - CARD_PAD,
-        first.w + 2.0 * CARD_PAD,
-        last.bottom() - first.y + 2.0 * CARD_PAD,
-    )
-}
-
-/// Filas de una tarjeta flotante, de arriba abajo.
-fn rows_in(card: Rect) -> Vec<Rect> {
-    let rows = ((card.h - 2.0 * CARD_PAD) / APP_ROW_H).round() as usize;
-    (0..rows)
-        .map(|r| {
-            Rect::new(
-                card.x + CARD_PAD,
-                card.y + CARD_PAD + r as f32 * APP_ROW_H,
-                card.w - 2.0 * CARD_PAD,
-                APP_ROW_H,
-            )
-        })
-        .collect()
-}
-
-/// Margen interior de la tarjeta de las apps que no caben, y separación con la ventana.
-const CARD_PAD: f32 = 4.0;
-const CARD_MARGIN: f32 = 8.0;
-const CARD_MIN_W: f32 = 150.0;
 
 // --- Pantalla -----------------------------------------------------------------------
 
@@ -1279,8 +1249,7 @@ impl Mezcla {
         let rows = self.picker_rows();
         let Some(last) = rows.last() else { return };
         let card = rows_in_card(&rows);
-        c.fill(card, 10.0, RAISED);
-        c.stroke(card, 10.0, 1.0, BORDER);
+        paint_card(c, card);
         let color = channel_color(Channel::ALL[p.i]);
         for (k, row) in rows.iter().enumerate() {
             if k == p.sel {
@@ -1302,8 +1271,7 @@ impl Mezcla {
     fn paint_overflow(&self, c: &Canvas<'_>) {
         let Some(i) = self.overflow else { return };
         let card = self.overflow_card(i);
-        c.fill(card, 10.0, RAISED);
-        c.stroke(card, 10.0, 1.0, BORDER);
+        paint_card(c, card);
         let apps = &self.model.state.apps[i];
         let color = channel_color(Channel::ALL[i]);
         let first = self.visible(i);

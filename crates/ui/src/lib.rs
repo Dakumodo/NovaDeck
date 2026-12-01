@@ -14,6 +14,8 @@
 
 mod appicon;
 mod autostart;
+#[allow(dead_code)] // provisional: la sección Auriculares usa el resto (tarea 7)
+mod controls;
 pub mod device;
 mod filedlg;
 pub mod geom;

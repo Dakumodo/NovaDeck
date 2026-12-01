@@ -26,9 +26,33 @@ use crate::log;
 /// Cada cuánto se vuelven a enumerar las sesiones (apps que empiezan a sonar).
 pub const REFRESH: Duration = Duration::from_secs(5);
 
-/// Órdenes al hilo de audio. (Cambiar asignaciones llegará con la sección Apps.)
+/// Órdenes al hilo de audio.
 pub enum AudioCmd {
     Mix(Mix),
+    /// Asignaciones nuevas (el usuario movió una app de canal).
+    #[allow(dead_code)] // provisional: la manda el Core desde la tarea 3
+    Rules(Rules),
+}
+
+/// Lo que había en cola: solo cuentan la última mezcla y las últimas reglas.
+#[derive(Debug, Default)]
+struct Pending {
+    mix: Option<Mix>,
+    rules: Option<Rules>,
+}
+
+/// Junta `first` con lo que ya esté en cola, sin esperar.
+fn drain(first: AudioCmd, rx: &Receiver<AudioCmd>) -> Pending {
+    let mut p = Pending::default();
+    let mut next = Some(first);
+    while let Some(cmd) = next {
+        match cmd {
+            AudioCmd::Mix(m) => p.mix = Some(m),
+            AudioCmd::Rules(r) => p.rules = Some(r),
+        }
+        next = rx.try_recv().ok();
+    }
+    p
 }
 
 /// Apps con sesión de audio en cada canal, en el orden de [`Channel::ALL`].
@@ -86,7 +110,7 @@ impl Drop for Audio {
 
 fn run(
     store: &Store,
-    rules: Rules,
+    mut rules: Rules,
     rx: &Receiver<AudioCmd>,
     mut on_apps: impl FnMut(AppsByChannel),
 ) {
@@ -107,6 +131,8 @@ fn run(
     let mut saved = Originals::new();
     let mut next_refresh = Instant::now();
     let mut apps = AppsByChannel::default();
+    // Hay que recalcular qué apps suenan en cada canal (lista o reglas nuevas).
+    let mut regroup = false;
     // Nombre e icono por ejecutable (en minúsculas); se extraen la primera vez que suena.
     let mut chips: HashMap<String, AppChip> = HashMap::new();
     let mut chip_for = |s: &SessionInfo| {
@@ -120,11 +146,11 @@ fn run(
         let wait = next_refresh.saturating_duration_since(Instant::now());
         match rx.recv_timeout(wait) {
             Ok(first) => {
-                // Lo que ya esté en cola se agrupa: solo cuenta la última mezcla.
-                let mut next = Some(first);
-                while let Some(AudioCmd::Mix(m)) = next {
-                    mix = Some(m);
-                    next = rx.try_recv().ok();
+                let p = drain(first, rx);
+                mix = p.mix.or(mix);
+                if let Some(r) = p.rules {
+                    rules = r;
+                    regroup = true; // la pantalla lo ve ya, sin esperar al refresco
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -136,6 +162,9 @@ fn run(
                 Ok(s) => sessions = s,
                 Err(e) => log::info(format!("ERROR listando sesiones: {e}")),
             }
+            regroup = true;
+        }
+        if std::mem::take(&mut regroup) {
             let now = apps_by_channel(&sessions, &rules, &mut chip_for);
             if now != apps {
                 apps = now;
@@ -281,5 +310,22 @@ mod tests {
         assert_eq!(names(1), ["Discord"]);
         assert!(apps[2].is_empty() && apps[3].is_empty());
         assert_eq!(extraidas, 4); // chrome una sola vez aunque tenga dos sesiones
+    }
+
+    #[test]
+    fn la_cola_se_junta_en_la_ultima_mezcla_y_las_ultimas_reglas() {
+        let (tx, rx) = mpsc::channel();
+        let mut m1 = Mix::default();
+        m1.game.level = 10;
+        let mut m2 = Mix::default();
+        m2.game.level = 20;
+        let mut r = Rules::default();
+        r.assign("discord.exe", Channel::Chat);
+        tx.send(AudioCmd::Rules(Rules::default())).unwrap();
+        tx.send(AudioCmd::Mix(m2)).unwrap();
+        tx.send(AudioCmd::Rules(r.clone())).unwrap();
+        let p = drain(AudioCmd::Mix(m1), &rx);
+        assert_eq!(p.mix, Some(m2));
+        assert_eq!(p.rules, Some(r));
     }
 }

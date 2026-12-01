@@ -26,21 +26,25 @@ use crate::{Align, Canvas, Font, Key, View};
 
 pub use crate::model::{AppChip, DacLink, MixCmd, MixState, channel_name};
 
-/// Orden de Tab: general, cada canal (fader, silencio y sus apps), ChatMix, micro.
-const ORDER: [Control; 15] = [
+/// Orden de Tab: general, cada canal (fader, silencio, sus apps y "+"), ChatMix, micro.
+const ORDER: [Control; 19] = [
     Control::Master,
     Control::Fader(0),
     Control::Mute(0),
     Control::Apps(0),
+    Control::AddApp(0),
     Control::Fader(1),
     Control::Mute(1),
     Control::Apps(1),
+    Control::AddApp(1),
     Control::Fader(2),
     Control::Mute(2),
     Control::Apps(2),
+    Control::AddApp(2),
     Control::Fader(3),
     Control::Mute(3),
     Control::Apps(3),
+    Control::AddApp(3),
     Control::Crossfader,
     Control::Mic,
 ];
@@ -239,6 +243,13 @@ impl Layout {
         Rect::centered(s.center_x(), self.note_rect(i).bottom() + 25.0, w, 30.0)
     }
 
+    /// Botón "+" del canal: esquina de arriba a la derecha de la tira (junto al icono del
+    /// canal no pisa nada a ningún tamaño; al lado de "Silenciar" no cabe).
+    fn add_button(&self, i: usize) -> Rect {
+        let s = self.strip(i);
+        Rect::new(s.right() - 8.0 - 22.0, s.y + 8.0, 22.0, 22.0)
+    }
+
     /// Zona de las apps del canal: `app_rows` filas bajo el botón de silencio.
     fn apps_zone(&self, i: usize) -> Rect {
         let s = self.strip(i);
@@ -312,6 +323,7 @@ impl Layout {
             Control::Master => (self.meter_hit(), 22.0),
             Control::Fader(i) => (self.fader_hit(i), 14.0),
             Control::Mute(i) => (self.mute_button(i).inset(-4.0), 19.0),
+            Control::AddApp(i) => (self.add_button(i).inset(-3.0), 14.0),
             Control::Crossfader => (self.cross_hit(), 14.0),
             Control::Mic => (self.mic_hit().inset(-4.0), 10.0),
             // Las apps muestran su propia marca (anillo en la app marcada).
@@ -342,6 +354,9 @@ impl Layout {
         for i in 0..4 {
             if self.mute_button(i).contains(x, y) {
                 return Some(Control::Mute(i));
+            }
+            if self.add_button(i).contains(x, y) {
+                return Some(Control::AddApp(i));
             }
             if self.fader_hit(i).contains(x, y) {
                 return Some(Control::Fader(i));
@@ -631,7 +646,7 @@ impl Mezcla {
             Control::Fader(i) => m.set_level(i, fader_level_at(l.fader_track(i), y)),
             Control::Crossfader => m.set_pos(crossfader_pos_at(l.cross_track(), x)),
             Control::Mic => m.set_mic(l.mic_at(x)),
-            Control::Mute(_) | Control::OpenMain | Control::Apps(_) => false,
+            Control::Mute(_) | Control::OpenMain | Control::Apps(_) | Control::AddApp(_) => false,
         }
     }
 
@@ -1237,6 +1252,17 @@ impl Mezcla {
         // Apps que suenan en el canal.
         self.paint_apps(c, l.apps_zone(i), &self.model.state.apps[i], color);
         self.paint_selected(c, i);
+        // Botón "+": meter un exe en el canal aunque no suene.
+        let b = l.add_button(i);
+        let hover = self.model.hover == Some(Control::AddApp(i));
+        c.fill(b, b.w / 2.0, RAISED);
+        c.text(
+            "+",
+            b,
+            Font::Label,
+            if hover { TEXT } else { TEXT_2 },
+            Align::Center,
+        );
     }
 
     /// Icono de una app, o su inicial en un círculo del color del canal si no tiene.
@@ -1700,13 +1726,13 @@ mod tests {
     #[test]
     fn tab_salta_lo_que_necesita_la_base() {
         let mut m = Mezcla::new(MixState::default()); // sin base
-        m.model.focus = Control::Mute(3);
+        m.model.focus = Control::AddApp(3);
         m.key(Key::Tab, false);
         assert_eq!(m.model.focus, Control::Fader(0)); // ni ChatMix, ni micro, ni general
         m.key(Key::Tab, true);
-        assert_eq!(m.model.focus, Control::Mute(3));
+        assert_eq!(m.model.focus, Control::AddApp(3));
         m.set_state(conectado());
-        m.model.focus = Control::Mute(3);
+        m.model.focus = Control::AddApp(3);
         m.key(Key::Tab, false);
         assert_eq!(m.model.focus, Control::Crossfader);
     }
@@ -2012,7 +2038,7 @@ mod tests {
         assert_eq!(m.model.selected, None);
         m.model.focus = Control::Mute(2);
         m.key(Key::Tab, false);
-        assert_eq!(m.model.focus, Control::Fader(3)); // Media no tiene apps
+        assert_eq!(m.model.focus, Control::AddApp(2)); // Media no tiene apps: al "+"
     }
 
     // --- Apps que no caben ---
@@ -2126,6 +2152,41 @@ mod tests {
                 ventana.contains(card.x, card.y) && ventana.contains(card.right(), card.bottom()),
                 "{w}x{h}: {card:?}"
             );
+        }
+    }
+
+    // --- Botón "+" ---
+
+    #[test]
+    fn el_boton_mas_pide_elegir_un_exe() {
+        let mut m = Mezcla::new(con_apps());
+        let b = m.layout.add_button(2);
+        assert!(m.mouse_down(b.center_x(), b.center_y()));
+        m.mouse_up(b.center_x(), b.center_y());
+        assert_eq!(m.take_commands(), [MixCmd::PickExe(Channel::Media)]);
+        // También con el teclado, y sin base.
+        let mut m = Mezcla::new(MixState::default());
+        m.model.focus = Control::Mute(3);
+        m.key(Key::Tab, false);
+        assert_eq!(m.model.focus, Control::AddApp(3));
+        m.key(Key::Enter, false);
+        assert_eq!(m.take_commands(), [MixCmd::PickExe(Channel::Aux)]);
+    }
+
+    #[test]
+    fn el_boton_mas_cabe_en_la_tira_al_minimo_y_en_grande() {
+        for (w, h) in [MINIMUM, PREFERRED, (2560.0, 1380.0)] {
+            let l = Layout::new(w, h);
+            for i in 0..4 {
+                let b = l.add_button(i);
+                let s = l.strip(i);
+                assert!(
+                    s.contains(b.x, b.y) && s.contains(b.right(), b.bottom()),
+                    "{w}x{h}"
+                );
+                // No pisa el icono del canal (34 de ancho, centrado, de y + 16 a y + 50).
+                assert!(b.x >= s.center_x() + 17.0, "{w}x{h}");
+            }
         }
     }
 }

@@ -148,6 +148,7 @@ const SHOW_MAIN: usize = 1;
 const HIDE_PANEL: usize = 2;
 const NOTIFY: usize = 3;
 const QUIT: usize = 4;
+const PICK_EXE: usize = 5;
 
 const MAIN_CLASS: PCWSTR = w!("NovaDeckMain");
 const PANEL_CLASS: PCWSTR = w!("NovaDeckPanel");
@@ -222,6 +223,8 @@ struct ShellInner {
     tray_icon: Cell<Option<HICON>>,
     /// Ya se avisó de que cerrar la ventana no cierra la app.
     hint_shown: Cell<bool>,
+    /// Ruta elegida en el diálogo de [`Shell::pick_exe`], hasta que la recoja la app.
+    picked: RefCell<Option<String>>,
 }
 
 /// Mando de la app de bandeja desde el hilo de la ventana: abrir, ocultar el panel,
@@ -246,6 +249,7 @@ impl Shell {
             tip: RefCell::new("NovaDeck".into()),
             tray_icon: Cell::new(None),
             hint_shown: Cell::new(false),
+            picked: RefCell::new(None),
         }))
     }
 
@@ -274,6 +278,26 @@ impl Shell {
             warning,
         });
         self.post(NOTIFY);
+    }
+
+    /// Abre el diálogo para elegir un `.exe` (fuera de la vista: es modal). Al cerrarlo, la
+    /// ventana principal se despierta ([`View::wake`]) y la ruta está en
+    /// [`Shell::take_picked`] (nada si se canceló).
+    pub fn pick_exe(&self) {
+        self.post(PICK_EXE);
+    }
+
+    /// Ruta elegida en el último diálogo, si no se ha recogido ya.
+    pub fn take_picked(&self) -> Option<String> {
+        self.0.picked.borrow_mut().take()
+    }
+
+    fn pick_exe_now(&self) {
+        let main = self.0.main.get();
+        let picked = crate::filedlg::open_exe(main);
+        *self.0.picked.borrow_mut() = picked;
+        // SAFETY: ventana propia del mismo hilo; si ya no existe, falla sin efecto.
+        let _ = unsafe { PostMessageW(Some(main), WM_WAKE, WPARAM(0), LPARAM(0)) };
     }
 
     /// Texto al pasar el ratón por el icono.
@@ -1054,6 +1078,7 @@ unsafe fn shell_message(
                     SHOW_MAIN => shell.show_main_now(),
                     HIDE_PANEL => shell.hide_panel_now(),
                     NOTIFY => shell.flush_notes(),
+                    PICK_EXE => shell.pick_exe_now(),
                     QUIT => {
                         tray::remove(hwnd);
                         let panel = shell.0.panel.replace(HWND::default());

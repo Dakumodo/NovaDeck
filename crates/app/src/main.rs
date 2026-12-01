@@ -276,7 +276,7 @@ impl App {
                 }
                 MixCmd::PickExe(c) => {
                     self.pick_for = Some(*c);
-                    log::info("elegir exe: diálogo pendiente (tarea 6)");
+                    self.shell.pick_exe();
                     continue;
                 }
                 // La copia de apps cambia ya: el hilo de audio tarda en confirmarlo y
@@ -299,6 +299,13 @@ impl App {
                 }
                 AppMsg::Apps(apps) => self.apps = apps,
             }
+        }
+        // Se cerró el diálogo del botón "+" (cancelar no deja ruta).
+        if let Some(path) = self.shell.take_picked()
+            && let Some(channel) = self.pick_for.take()
+        {
+            let actions = self.core.on_exe_picked(&path, channel);
+            self.execute(actions);
         }
         self.refresh()
     }

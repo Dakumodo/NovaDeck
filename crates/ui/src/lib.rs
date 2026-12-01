@@ -7,11 +7,13 @@
 //!   aquí).
 //! - [`View`]: lo que una pantalla implementa; no toca Win32.
 //! - `tray`: icono de bandeja, globos y menú (`unsafe` aislado aquí).
+//! - `filedlg`: diálogo para elegir un `.exe` (`unsafe` aislado aquí).
 //! - [`model`]: lógica de los controles compartida por [`mezcla`] (ventana, etapa 1a) y
 //!   [`panel`] (panel de la bandeja, etapa 1b).
 
 mod appicon;
 mod autostart;
+mod filedlg;
 pub mod geom;
 mod gfx;
 pub mod icon;

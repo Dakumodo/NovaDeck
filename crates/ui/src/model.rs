@@ -135,6 +135,8 @@ pub(crate) enum Control {
     /// Las apps del canal `i` (Mezcla): ←/→ mueven la marcada de canal, ↑/↓ cambian
     /// cuál está marcada.
     Apps(usize),
+    /// Botón "+" del canal `i` (Mezcla): meter un `.exe` aunque no suene.
+    AddApp(usize),
 }
 
 impl Control {
@@ -415,6 +417,10 @@ impl Model {
                 self.cmds.push(MixCmd::OpenMain);
                 true
             }
+            Control::AddApp(i) => {
+                self.cmds.push(MixCmd::PickExe(Channel::ALL[i]));
+                true
+            }
             _ => false,
         }
     }
@@ -459,7 +465,7 @@ impl Model {
             }
             Control::Fader(i) => fader_key(self.state.channels[i].level, key, shift)
                 .is_some_and(|v| self.set_level(i, v)),
-            Control::Mute(_) | Control::OpenMain => {
+            Control::Mute(_) | Control::OpenMain | Control::AddApp(_) => {
                 matches!(key, Key::Space | Key::Enter) && self.press(c)
             }
             Control::Crossfader => crossfader_key(self.pos(), key).is_some_and(|p| self.set_pos(p)),
@@ -507,7 +513,7 @@ impl Model {
                 let v = (i32::from(self.state.mic_volume.get()) + notches).clamp(1, 10);
                 self.set_mic(v as u8)
             }
-            Control::Mute(_) | Control::OpenMain | Control::Apps(_) => false,
+            Control::Mute(_) | Control::OpenMain | Control::Apps(_) | Control::AddApp(_) => false,
         }
     }
 

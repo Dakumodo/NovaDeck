@@ -282,7 +282,6 @@ impl Core {
 
     /// El usuario eligió `path` en el diálogo del botón "+" de `channel`. Solo vale un
     /// `.exe`; se confirma siempre con un globo (si no suena no hay otra señal).
-    #[cfg_attr(not(test), allow(dead_code))] // provisional: lo llama la app en la tarea 6
     pub fn on_exe_picked(&mut self, path: &str, channel: Channel) -> Vec<Action> {
         let exe = path.rsplit(['\\', '/']).next().unwrap_or_default().trim();
         let is_exe = exe.len() > 4

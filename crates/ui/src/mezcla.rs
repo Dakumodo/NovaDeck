@@ -547,11 +547,16 @@ impl Mezcla {
     /// Estado nuevo desde fuera. Devuelve si cambia lo que se ve.
     pub fn set_state(&mut self, new: MixState) -> bool {
         let changed = self.model.set_state(new);
-        // Si ya caben todas, la tarjeta sobra.
+        self.close_needless_overflow();
+        changed
+    }
+
+    /// Si ya caben todas las apps del canal (llegó otra lista o la ventana creció), la
+    /// tarjeta sobra: abierta quedaría vacía y tapando controles.
+    fn close_needless_overflow(&mut self) {
         if self.overflow.is_some_and(|i| self.hidden(i) == 0) {
             self.overflow = None;
         }
-        changed
     }
 
     /// Apps del canal `i` que se ven en su tira.
@@ -702,6 +707,7 @@ impl View for Mezcla {
 
     fn resize(&mut self, width: f32, height: f32) {
         self.layout = Layout::new(width, height);
+        self.close_needless_overflow();
     }
 
     fn paint(&mut self, c: &Canvas<'_>, _width: f32, _height: f32) {
@@ -2201,5 +2207,21 @@ mod tests {
                 assert!(card.y > l.nav[4].bottom());
             }
         }
+    }
+
+    #[test]
+    fn al_agrandar_hasta_que_caben_todas_la_tarjeta_se_cierra() {
+        let mut s = con_apps();
+        s.apps[0] = (0..5)
+            .map(|k| AppChip::named(format!("App{k:02}")))
+            .collect();
+        let mut m = Mezcla::new(s);
+        m.resize(MINIMUM.0, MINIMUM.1);
+        assert!(m.hidden(0) > 0);
+        abrir(&mut m, 0);
+        assert_eq!(m.overflow, Some(0));
+        m.resize(2560.0, 1380.0);
+        assert_eq!(m.hidden(0), 0);
+        assert_eq!(m.overflow, None);
     }
 }

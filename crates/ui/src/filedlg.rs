@@ -4,6 +4,7 @@
 #![allow(unsafe_code)]
 
 use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
@@ -27,10 +28,18 @@ pub(crate) fn open_exe(owner: HWND) -> Option<String> {
         Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
         ..Default::default()
     };
+    // El diálogo carga extensiones del shell que esperan COM en modo STA. Solo mientras
+    // está abierto: si el hilo ya tenía COM (de otro modo), se usa tal cual.
+    // SAFETY: llamada sin punteros; se equilibra con `CoUninitialize` solo si tuvo éxito.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     // SAFETY: `ofn` apunta a `buf`, que vive hasta el final de la función, y declara su
     // tamaño real; las cadenas de filtro y título son estáticas con doble nulo/nulo final.
     // El diálogo es modal y vuelve antes de que nada de esto se libere.
     let ok = unsafe { GetOpenFileNameW(&mut ofn) }.as_bool();
+    if com {
+        // SAFETY: equilibra el `CoInitializeEx` correcto de arriba, en el mismo hilo.
+        unsafe { CoUninitialize() };
+    }
     if !ok {
         return None;
     }

@@ -158,12 +158,15 @@ const GAP: f32 = 12.0;
 const CARD_PAD: f32 = 14.0;
 const TITLE_H: f32 = 22.0;
 /// Fila con etiqueta y control en la misma línea, o (tarjeta estrecha) uno encima del otro.
-const ROW_INLINE: f32 = 34.0;
+const ROW_INLINE: f32 = 40.0;
 const ROW_STACKED: f32 = 50.0;
+/// Alto de la tarjeta de baterías (dos baterías y la fila del firmware).
+const BATTERY_H: f32 = CARD_PAD + 2.0 * 36.0 + FIRMWARE_ROW_H + 10.0;
+/// Tope de la franja de arriba (ilustración y ambiente): lo que sobre, margen.
+const BAND_A_MAX: f32 = 230.0;
 /// Tarjetas más estrechas que esto ponen la etiqueta encima del control.
 const INLINE_MIN_W: f32 = 230.0;
 const BLOCK_MAX_W: f32 = 1100.0;
-const BLOCK_MAX_H: f32 = 680.0;
 const FIRMWARE_ROW_H: f32 = 28.0;
 const FIRMWARE_LINE_H: f32 = 20.0;
 const AMBIENT_H: f32 = 124.0;
@@ -184,6 +187,8 @@ struct Layout {
     block: Rect,
     illus: Rect,
     battery: Rect,
+    /// Lo que se dibuja dentro de `battery` (centrado en su franja).
+    battery_body: Rect,
     firmware: Rect,
     /// Tarjetas con título: pantalla, micro, salida, bluetooth, conexión.
     cards: Vec<(&'static str, Rect)>,
@@ -193,9 +198,9 @@ struct Layout {
     rows: Vec<Row>,
 }
 
-fn card_h(rows: usize, stacked: bool) -> f32 {
-    let row = if stacked { ROW_STACKED } else { ROW_INLINE };
-    CARD_PAD + TITLE_H + rows as f32 * row + 8.0
+/// Alto de una tarjeta con `rows` filas de `step`.
+fn card_h_step(rows: usize, step: f32) -> f32 {
+    CARD_PAD + TITLE_H + rows as f32 * step + 8.0
 }
 
 /// Ancho que pide un desplegable con estas opciones (estimado, sin medir texto).
@@ -209,6 +214,9 @@ fn card_rows(card: Rect, items: &[(&'static str, Option<Ctl>)], stacked: bool) -
     let inner_w = card.w - 2.0 * CARD_PAD;
     let x = card.x + CARD_PAD;
     let top = card.y + CARD_PAD + TITLE_H;
+    // Las filas se reparten el alto de la tarjeta (una tarjeta con menos filas que su
+    // vecina no deja hueco abajo).
+    let step = (card.h - CARD_PAD - TITLE_H - 8.0) / items.len().max(1) as f32;
     items
         .iter()
         .enumerate()
@@ -221,7 +229,7 @@ fn card_rows(card: Rect, items: &[(&'static str, Option<Ctl>)], stacked: bool) -
             };
             let kind = ctl.map(Ctl::kind);
             if stacked {
-                let y = top + k as f32 * ROW_STACKED;
+                let y = top + k as f32 * step + (step - ROW_STACKED) / 2.0;
                 let label_r = Rect::new(x, y, inner_w, 18.0);
                 let cy = y + 18.0 + 14.0;
                 let ctrl_r = match kind {
@@ -236,8 +244,8 @@ fn card_rows(card: Rect, items: &[(&'static str, Option<Ctl>)], stacked: bool) -
                     ctrl_r,
                 }
             } else {
-                let y = top + k as f32 * ROW_INLINE;
-                let cy = y + ROW_INLINE / 2.0;
+                let y = top + k as f32 * step;
+                let cy = y + step / 2.0;
                 let w = control_w(kind);
                 let right = x + inner_w;
                 let ctrl_r = match kind {
@@ -250,7 +258,7 @@ fn card_rows(card: Rect, items: &[(&'static str, Option<Ctl>)], stacked: bool) -
                 Row {
                     label,
                     ctl,
-                    label_r: Rect::new(x, y, inner_w - w - 8.0, ROW_INLINE),
+                    label_r: Rect::new(x, y, inner_w - w - 8.0, step),
                     ctrl_r,
                 }
             }
@@ -259,7 +267,7 @@ fn card_rows(card: Rect, items: &[(&'static str, Option<Ctl>)], stacked: bool) -
 }
 
 impl Layout {
-    fn new(width: f32, height: f32, firmware_open: bool) -> Self {
+    fn new(width: f32, height: f32) -> Self {
         let width = width.max(MINIMUM.0);
         let height = height.max(MINIMUM.1);
         let side = SidebarLayout::new(width, height);
@@ -272,44 +280,50 @@ impl Layout {
             height - 44.0,
         );
         let bw = avail.w.min(BLOCK_MAX_W);
-        let bh = avail.h.min(BLOCK_MAX_H);
+        let left_w = (bw * 0.33).clamp(190.0, 320.0);
+        let right_w = bw - left_w - GAP;
+        let left_stacked = left_w < INLINE_MIN_W;
+        let cw = (right_w - GAP) / 2.0;
+        let stacked = cw < INLINE_MIN_W;
+        let step = |st: bool| if st { ROW_STACKED } else { ROW_INLINE };
+
+        // Tres franjas compartidas por las dos columnas, para que todo quede alineado:
+        // A ilustración | ambiente, B baterías | micro + salida, C pantalla | BT + conexión.
+        // B y C miden lo que piden; A se queda el resto (con tope) y el bloque se centra.
+        let h_b = BATTERY_H.max(card_h_step(2, step(stacked)));
+        let h_c = card_h_step(3, step(left_stacked)).max(card_h_step(3, step(stacked)));
+        let h_a = (avail.h - h_b - h_c - 2.0 * GAP).clamp(AMBIENT_H, BAND_A_MAX);
+        let bh = (h_a + h_b + h_c + 2.0 * GAP).min(avail.h);
         let block = Rect::new(
             avail.x + (avail.w - bw) / 2.0,
             avail.y + (avail.h - bh) / 2.0,
             bw,
             bh,
         );
-        let left_w = (block.w * 0.33).clamp(190.0, 320.0);
-        let left = Rect::new(block.x, block.y, left_w, block.h);
-        let right = Rect::new(left.right() + GAP, block.y, block.w - left_w - GAP, block.h);
+        let (y_a, y_b) = (block.y, block.y + h_a + GAP);
+        let y_c = y_b + h_b + GAP;
+        let (lx, rx) = (block.x, block.x + left_w + GAP);
 
-        // Columna izquierda, de abajo arriba: pantalla, baterías, ilustración.
-        let left_stacked = left.w < INLINE_MIN_W;
-        let screen_h = card_h(3, left_stacked);
-        let screen = Rect::new(left.x, left.bottom() - screen_h, left.w, screen_h);
-        let battery_h = CARD_PAD
-            + 2.0 * 36.0
-            + FIRMWARE_ROW_H
-            + if firmware_open {
-                4.0 * FIRMWARE_LINE_H
-            } else {
-                0.0
-            }
-            + 10.0;
-        let battery = Rect::new(left.x, screen.y - GAP - battery_h, left.w, battery_h);
-        let illus = Rect::new(left.x, left.y, left.w, (battery.y - GAP - left.y).max(0.0));
+        let illus = Rect::new(lx, y_a, left_w, h_a);
+        let battery = Rect::new(lx, y_b, left_w, h_b);
+        // Contenido de las baterías centrado en su franja.
+        let battery_body = Rect::new(lx, y_b + (h_b - BATTERY_H) / 2.0, left_w, BATTERY_H);
         let firmware = Rect::new(
-            battery.x + CARD_PAD,
-            battery.y + CARD_PAD + 2.0 * 36.0,
-            battery.w - 2.0 * CARD_PAD,
+            lx + CARD_PAD,
+            battery_body.y + CARD_PAD + 2.0 * 36.0,
+            left_w - 2.0 * CARD_PAD,
             FIRMWARE_ROW_H,
         );
+        let screen = Rect::new(lx, y_c, left_w, h_c);
 
-        // Columna derecha: ambiente y tarjetas en 2×2.
-        let ambient = Rect::new(right.x, right.y, right.w, AMBIENT_H);
+        let ambient = Rect::new(rx, y_a, right_w, h_a);
+        // Selector y nivel centrados bajo el título.
+        let body_top = ambient.y + CARD_PAD + TITLE_H;
+        let body_h = ambient.bottom() - 10.0 - body_top;
+        let seg_y = body_top + ((body_h - (40.0 + 8.0 + 30.0)) / 2.0).max(0.0);
         let ambient_seg = Rect::new(
             ambient.x + CARD_PAD,
-            ambient.y + CARD_PAD + TITLE_H,
+            seg_y,
             ambient.w - 2.0 * CARD_PAD,
             40.0,
         );
@@ -325,16 +339,10 @@ impl Layout {
                 6.0,
             ),
         };
-        let cw = (right.w - GAP) / 2.0;
-        let stacked = cw < INLINE_MIN_W;
-        let row1_h = card_h(2, stacked);
-        let row2_h = card_h(3, stacked);
-        let y1 = ambient.bottom() + GAP;
-        let y2 = y1 + row1_h + GAP;
-        let micro = Rect::new(right.x, y1, cw, row1_h);
-        let salida = Rect::new(right.x + cw + GAP, y1, cw, row1_h);
-        let bt = Rect::new(right.x, y2, cw, row2_h);
-        let conexion = Rect::new(right.x + cw + GAP, y2, cw, row2_h);
+        let micro = Rect::new(rx, y_b, cw, h_b);
+        let salida = Rect::new(rx + cw + GAP, y_b, cw, h_b);
+        let bt = Rect::new(rx, y_c, cw, h_c);
+        let conexion = Rect::new(rx + cw + GAP, y_c, cw, h_c);
 
         let mut rows = Vec::new();
         rows.extend(card_rows(
@@ -366,7 +374,7 @@ impl Layout {
             bt,
             &[
                 ("Estado", None),
-                ("Con el headset", Some(Ctl::BtOnPower)),
+                ("Encender con auriculares", Some(Ctl::BtOnPower)),
                 ("Auto-silencio", Some(Ctl::BtAutoMute)),
             ],
             stacked,
@@ -385,6 +393,7 @@ impl Layout {
             block,
             illus,
             battery,
+            battery_body,
             firmware,
             cards: vec![
                 ("Pantalla del DAC", screen),
@@ -402,6 +411,19 @@ impl Layout {
 
     fn window(&self) -> Rect {
         Rect::new(0.0, 0.0, self.width, self.height)
+    }
+
+    /// Tarjeta flotante con las versiones de firmware: bajo su fila, o encima si no cabe.
+    fn firmware_card(&self) -> Rect {
+        let h = 4.0 * FIRMWARE_LINE_H + 2.0 * CARD_PAD;
+        let x = self.battery.x;
+        let below = self.firmware.bottom() + 4.0;
+        let y = if below + h <= self.height - 8.0 {
+            below
+        } else {
+            self.firmware.y - 4.0 - h
+        };
+        Rect::new(x, y, self.battery.w, h)
     }
 
     /// Rect del control `c`.
@@ -462,7 +484,7 @@ impl Auriculares {
     pub fn new(state: MixState) -> Self {
         Self {
             state,
-            layout: Layout::new(MINIMUM.0, MINIMUM.1, false),
+            layout: Layout::new(MINIMUM.0, MINIMUM.1),
             focus: Ctl::Ambient,
             show_focus: false,
             hover: None,
@@ -530,10 +552,6 @@ impl Auriculares {
         true
     }
 
-    fn relayout(&mut self) {
-        self.layout = Layout::new(self.layout.width, self.layout.height, self.firmware_open);
-    }
-
     fn hit(&self, x: f32, y: f32) -> Option<Ctl> {
         ORDER
             .into_iter()
@@ -547,7 +565,6 @@ impl Auriculares {
         match c.kind() {
             Kind::Expander => {
                 self.firmware_open = !self.firmware_open;
-                self.relayout();
                 true
             }
             Kind::Segmented => {
@@ -616,7 +633,7 @@ impl View for Auriculares {
     }
 
     fn resize(&mut self, width: f32, height: f32) {
-        self.layout = Layout::new(width, height, self.firmware_open);
+        self.layout = Layout::new(width, height);
         self.menu = None;
     }
 
@@ -671,7 +688,7 @@ impl View for Auriculares {
             ("Base", headset.map(|h| h.dock_battery), "sin batería"),
         ];
         for (k, (label, battery, missing)) in rows.into_iter().enumerate() {
-            let y = l.battery.y + CARD_PAD + k as f32 * 36.0;
+            let y = l.battery_body.y + CARD_PAD + k as f32 * 36.0;
             c.text(
                 label,
                 Rect::new(x, y, w, 16.0),
@@ -721,32 +738,6 @@ impl View for Auriculares {
             TEXT_3,
             Align::Right,
         );
-        if self.firmware_open {
-            let fw = &self.state.firmware;
-            let lines = [
-                ("DSP", &fw.dsp),
-                ("MCU", &fw.mcu),
-                ("Auriculares", &fw.headset),
-                ("Bluetooth", &fw.bluetooth),
-            ];
-            for (k, (label, v)) in lines.into_iter().enumerate() {
-                let r = Rect::new(
-                    f.x,
-                    f.bottom() + k as f32 * FIRMWARE_LINE_H,
-                    f.w,
-                    FIRMWARE_LINE_H,
-                );
-                c.text(label, r, Font::Small, TEXT_3, Align::Left);
-                c.text(
-                    v.as_deref().unwrap_or("—"),
-                    r,
-                    Font::Small,
-                    TEXT_2,
-                    Align::Right,
-                );
-            }
-        }
-
         // Tarjetas con título.
         for &(title, r) in &l.cards {
             c.fill(r, 16.0, SURFACE);
@@ -808,6 +799,40 @@ impl View for Auriculares {
             let r = self.layout.hit_rect(self.focus).inset(-4.0);
             c.stroke(r, 10.0, 2.0, ACCENT);
         }
+        if self.firmware_open {
+            let card = self.layout.firmware_card();
+            crate::controls::paint_card(c, card);
+            let f = Rect::new(
+                card.x + CARD_PAD,
+                card.y + CARD_PAD - FIRMWARE_LINE_H,
+                card.w - 2.0 * CARD_PAD,
+                FIRMWARE_LINE_H,
+            );
+            let fw = &self.state.firmware;
+            let lines = [
+                ("DSP", &fw.dsp),
+                ("MCU", &fw.mcu),
+                ("Auriculares", &fw.headset),
+                ("Bluetooth", &fw.bluetooth),
+            ];
+            for (k, (label, v)) in lines.into_iter().enumerate() {
+                let r = Rect::new(
+                    f.x,
+                    f.bottom() + k as f32 * FIRMWARE_LINE_H,
+                    f.w,
+                    FIRMWARE_LINE_H,
+                );
+                c.text(label, r, Font::Small, TEXT_3, Align::Left);
+                c.text(
+                    v.as_deref().unwrap_or("—"),
+                    r,
+                    Font::Small,
+                    TEXT_2,
+                    Align::Right,
+                );
+            }
+        }
+
         // Menú abierto, encima de todo.
         if let Some((ctl, menu)) = &self.menu {
             let cur = d.and_then(|d| ctl.current(&d)).map(usize::from);
@@ -817,6 +842,10 @@ impl View for Auriculares {
 
     fn mouse_down(&mut self, x: f32, y: f32) -> bool {
         self.show_focus = false;
+        // Firmware abierto: un clic fuera de su fila lo cierra (y sigue).
+        if self.firmware_open && !self.layout.firmware.contains(x, y) {
+            self.firmware_open = false;
+        }
         if let Some((_, menu)) = &self.menu {
             if let Some(i) = menu.row_at(self.layout.window(), x, y) {
                 return self.choose(i);
@@ -859,6 +888,7 @@ impl View for Auriculares {
         self.drag = None;
         self.menu = None;
         self.hover = None;
+        self.firmware_open = false;
     }
 
     fn mouse_leave(&mut self) -> bool {
@@ -996,7 +1026,8 @@ mod tests {
     fn todo_cabe_a_cualquier_tamano_y_sin_solapes() {
         for (w, h) in [MINIMUM, PREFERRED, (2560.0, 1380.0)] {
             for open in [false, true] {
-                let l = Layout::new(w, h, open);
+                let l = Layout::new(w, h);
+                let _ = open;
                 let area = SidebarLayout::new(w, h).content();
                 let mut cajas = vec![l.illus, l.battery, l.ambient];
                 cajas.extend(l.cards.iter().map(|&(_, r)| r));
@@ -1033,6 +1064,30 @@ mod tests {
                     );
                     assert!(!solapan(row.label_r, row.ctrl_r) || row.label_r.h < 20.0);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn las_dos_columnas_acaban_a_la_misma_altura() {
+        for (w, h) in [MINIMUM, PREFERRED, (1366.0, 700.0), (2560.0, 1380.0)] {
+            let l = Layout::new(w, h);
+            let izquierda = l.cards[0].1.bottom(); // pantalla del DAC
+            let derecha = l.cards[4].1.bottom(); // conexión
+            assert!(
+                (izquierda - derecha).abs() < 0.5,
+                "{w}x{h}: {izquierda} vs {derecha}"
+            );
+            assert!(
+                (l.illus.y - l.ambient.y).abs() < 0.5,
+                "{w}x{h}: arriba también"
+            );
+            // Las filas no quedan desperdigadas: con tope por fila.
+            for card in [l.cards[1].1, l.cards[3].1] {
+                assert!(
+                    card.h <= card_h_step(3, ROW_STACKED) + 0.5,
+                    "{w}x{h}: {card:?}"
+                );
             }
         }
     }
@@ -1147,13 +1202,22 @@ mod tests {
     }
 
     #[test]
-    fn el_firmware_se_despliega() {
-        let mut a = seccion(conectado());
-        let antes = a.layout.battery.h;
-        let (x, y) = centro(a.layout.firmware);
-        a.mouse_down(x, y);
-        assert!(a.firmware_open);
-        assert!(a.layout.battery.h > antes);
+    fn el_firmware_se_despliega_en_una_tarjeta_que_cabe() {
+        for (w, h) in [MINIMUM, PREFERRED, (2560.0, 1380.0)] {
+            let mut a = Auriculares::new(conectado());
+            a.resize(w, h);
+            let antes = a.layout.clone();
+            let (x, y) = centro(a.layout.firmware);
+            a.mouse_down(x, y);
+            assert!(a.firmware_open);
+            assert_eq!(a.layout, antes, "abrirlo no mueve nada");
+            let card = a.layout.firmware_card();
+            let win = a.layout.window();
+            assert!(win.contains(card.x, card.y) && win.contains(card.right(), card.bottom()));
+            // Un clic fuera lo cierra.
+            a.mouse_down(5.0, 5.0);
+            assert!(!a.firmware_open);
+        }
         // También sin base.
         let mut b = seccion(MixState::default());
         let (x, y) = centro(b.layout.firmware);

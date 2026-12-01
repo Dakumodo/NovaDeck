@@ -188,6 +188,8 @@ impl Core {
                 }
                 out
             }
+            // La relectura la atiende la tarea siguiente del plan (estado del aparato).
+            DeviceEvent::Resynced(_) => Vec::new(),
             DeviceEvent::BadReport(e) => vec![Action::Log(format!("reporte no válido: {e}"))],
             DeviceEvent::Error(e) => vec![Action::Log(format!("DAC: {e}"))],
         }

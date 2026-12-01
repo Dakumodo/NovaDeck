@@ -57,6 +57,8 @@ pub struct Snapshot {
 pub enum DeviceEvent {
     /// Conectado y sincronizado; el modo Sonar ya está activo.
     Connected(Box<Snapshot>),
+    /// Respuesta a [`Device::resync`]: el aparato releído (sigue conectado).
+    Resynced(Box<Snapshot>),
     /// La base no está o se perdió. Las escrituras se descartan hasta reconectar.
     Disconnected,
     /// Evento de COL02.
@@ -69,6 +71,8 @@ pub enum DeviceEvent {
 
 enum Input {
     Write(Setting),
+    /// Releer el aparato (p. ej. al encenderse los auriculares).
+    Resync,
     Shutdown,
     /// Reporte de la escucha de la conexión `u64`.
     Report(u64, Result<Event, ParseError>),
@@ -118,6 +122,12 @@ impl Device {
     /// Encola una escritura. Si el aparato no está conectado, se descarta.
     pub fn write(&self, setting: Setting) {
         let _ = self.tx.send(Input::Write(setting));
+    }
+
+    /// Pide releer el aparato; con base responde con [`DeviceEvent::Resynced`]. Varias
+    /// peticiones seguidas se juntan en una.
+    pub fn resync(&self) {
+        let _ = self.tx.send(Input::Resync);
     }
 
     /// Escribe lo pendiente, desactiva el modo Sonar, cierra y espera al hilo.
@@ -299,10 +309,12 @@ impl<C: Connector> Worker<C> {
                 }
             };
             // Lo que ya esté en cola se atiende de una vez: así se agrupan las escrituras.
+            let mut resync = false;
             let mut next = Some(first);
             while let Some(input) = next {
                 match input {
                     Input::Write(s) => coalesce::push(&mut pending, s),
+                    Input::Resync => resync = true,
                     Input::Report(g, r) if g == link.generation => self.emit(match r {
                         Ok(e) => DeviceEvent::Event(e),
                         Err(e) => DeviceEvent::BadReport(e),
@@ -319,6 +331,13 @@ impl<C: Connector> Worker<C> {
             }
             if flush(&mut link.cmd, &mut pending).is_err() {
                 return self.lose(link);
+            }
+            // Después de escribir: la relectura ya ve lo escrito.
+            if resync {
+                match sync(&mut link.cmd) {
+                    Ok(s) => self.emit(DeviceEvent::Resynced(Box::new(s))),
+                    Err(e) => self.emit(DeviceEvent::Error(format!("fallo al releer: {e}"))),
+                }
             }
         }
     }
@@ -589,6 +608,25 @@ mod tests {
         );
         ev.send(Some(packet(&[7, 0x25, 99]))).unwrap();
         assert!(matches!(next(&rx), DeviceEvent::BadReport(_)));
+    }
+
+    #[test]
+    fn relee_el_aparato_a_peticion() {
+        let (log, _ev, ports) = aparato();
+        let (d, rx) = lanzar([Ok(Some(ports))]);
+        assert!(matches!(next(&rx), DeviceEvent::Connected(_)));
+        let antes = log.lock().unwrap().len();
+        d.resync();
+        let DeviceEvent::Resynced(s) = next(&rx) else {
+            panic!("se esperaba Resynced")
+        };
+        assert_eq!(s.version.headset(), Some("0002.002.001"));
+        // Una relectura = las cuatro consultas de la sincronización, sin tocar Sonar.
+        let nuevas: Vec<_> = cabeceras(&log)[antes..].to_vec();
+        assert_eq!(
+            nuevas,
+            [[6, 0x10, 0], [6, 0x20, 0], [6, 0xB0, 0], [6, 0xB7, 0]]
+        );
     }
 
     #[test]

@@ -27,8 +27,9 @@ const ROW_H: f32 = 30.0;
 const ROW_GAP: f32 = 14.0;
 
 /// Orden de Tab del panel.
-const ORDER: [Control; 11] = [
+const ORDER: [Control; 12] = [
     Control::Master,
+    Control::MasterMute,
     Control::Fader(0),
     Control::Mute(0),
     Control::Fader(1),
@@ -52,6 +53,12 @@ fn general_card() -> Rect {
 fn meter() -> Rect {
     let c = general_card();
     Rect::new(c.x + 14.0, c.y + 44.0, c.w - 28.0, 8.0)
+}
+
+/// Silencio del general: arriba a la derecha de su tarjeta (el "X %" va a su izquierda).
+fn master_mute_button() -> Rect {
+    let c = general_card();
+    Rect::new(c.right() - 14.0 - 30.0, c.y + 8.0, 30.0, 30.0)
 }
 
 fn channels_card() -> Rect {
@@ -108,6 +115,9 @@ fn open_button() -> Rect {
 }
 
 fn hit(x: f32, y: f32) -> Option<Control> {
+    if master_mute_button().contains(x, y) {
+        return Some(Control::MasterMute);
+    }
     if meter().inset(-8.0).contains(x, y) {
         return Some(Control::Master);
     }
@@ -146,12 +156,46 @@ fn focus_rect(c: Control) -> (Rect, f32) {
         Control::Master => (meter().inset(-6.0), 6.0),
         Control::Fader(i) => (slider_hit(i), 12.0),
         Control::Mute(i) => (mute_button(i).inset(-3.0), 18.0),
+        Control::MasterMute => (master_mute_button().inset(-3.0), 18.0),
         Control::Crossfader => (cross_hit(), 12.0),
         Control::OpenMain => (open_button().inset(-3.0), 24.0),
-        Control::Mic | Control::MasterMute | Control::Apps(_) | Control::AddApp(_) => {
+        Control::Mic | Control::Apps(_) | Control::AddApp(_) => {
             (Rect::new(0.0, 0.0, 0.0, 0.0), 0.0)
         }
     }
+}
+
+/// Botón redondo de silencio con solo el altavoz (canales y general).
+fn mute_icon_button(c: &Canvas<'_>, b: Rect, muted: bool, hover: bool) {
+    let (bg, border, fg) = if muted {
+        (
+            Color::hex(0xFF7A6E).with_alpha(if hover { 0.22 } else { 0.14 }),
+            Color::hex(0xFF7A6E).with_alpha(0.35),
+            MUTED,
+        )
+    } else {
+        (
+            if hover {
+                PANEL_BORDER
+            } else {
+                Color::hex(0x20242B)
+            },
+            Color::hex(0x2B3038),
+            if hover { TEXT } else { TEXT_2 },
+        )
+    };
+    c.fill(b, 15.0, bg);
+    c.stroke(b, 15.0, 1.0, border);
+    let speaker: &Icon = if muted {
+        &icon::SPEAKER_OFF
+    } else {
+        &icon::SPEAKER_BODY
+    };
+    c.icon(
+        speaker,
+        Rect::centered(b.center_x(), b.center_y(), 14.0, 14.0),
+        fg,
+    );
 }
 
 /// Fracción 0–1 de `x` sobre la pista `t`.
@@ -372,13 +416,18 @@ impl Panel {
             Some(v) => format!("{} %", v.percent()),
             None => "—".to_string(),
         };
+        let b = master_mute_button();
         c.text(
             &value,
-            Rect::new(r.right() - 114.0, r.y + 10.0, 100.0, 24.0),
+            Rect::new(b.x - 8.0 - 100.0, r.y + 10.0, 100.0, 24.0),
             Font::Brand,
             TEXT,
             Align::Right,
         );
+        if self.model.enabled(Control::MasterMute) {
+            let hover = self.model.hover == Some(Control::MasterMute);
+            mute_icon_button(c, b, s.master_muted, hover);
+        }
 
         let m = meter();
         let n = f32::from(METER_SEGMENTS);
@@ -448,37 +497,8 @@ impl Panel {
             Align::Right,
         );
 
-        let b = mute_button(i);
         let hover = self.model.hover == Some(Control::Mute(i));
-        let (bg, border, fg) = if level.muted {
-            (
-                Color::hex(0xFF7A6E).with_alpha(if hover { 0.22 } else { 0.14 }),
-                Color::hex(0xFF7A6E).with_alpha(0.35),
-                MUTED,
-            )
-        } else {
-            (
-                if hover {
-                    PANEL_BORDER
-                } else {
-                    Color::hex(0x20242B)
-                },
-                Color::hex(0x2B3038),
-                if hover { TEXT } else { TEXT_2 },
-            )
-        };
-        c.fill(b, 15.0, bg);
-        c.stroke(b, 15.0, 1.0, border);
-        let speaker: &Icon = if level.muted {
-            &icon::SPEAKER_OFF
-        } else {
-            &icon::SPEAKER_BODY
-        };
-        c.icon(
-            speaker,
-            Rect::centered(b.center_x(), b.center_y(), 14.0, 14.0),
-            fg,
-        );
+        mute_icon_button(c, mute_button(i), level.muted, hover);
     }
 
     fn paint_chatmix(&self, c: &Canvas<'_>) {
@@ -613,5 +633,24 @@ mod tests {
         p.key(Key::Tab, true);
         p.key(Key::Enter, false);
         assert_eq!(p.take_commands(), [MixCmd::OpenMain]);
+    }
+
+    #[test]
+    fn el_general_del_panel_tiene_silencio() {
+        let mut p = Panel::new(conectado());
+        let b = master_mute_button();
+        assert!(
+            general_card().contains(b.x, b.y) && general_card().contains(b.right(), b.bottom())
+        );
+        assert!(b.bottom() < meter().y); // no pisa el medidor
+        p.mouse_down(b.center_x(), b.center_y());
+        assert_eq!(p.take_commands(), [MixCmd::MasterMute(true)]);
+        p.model.focus = Control::Master;
+        p.key(Key::Tab, false);
+        assert_eq!(p.model.focus, Control::MasterMute);
+        // Sin base no hace nada.
+        let mut p = Panel::new(MixState::default());
+        p.mouse_down(b.center_x(), b.center_y());
+        assert!(p.take_commands().is_empty());
     }
 }

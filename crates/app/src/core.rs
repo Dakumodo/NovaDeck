@@ -246,10 +246,18 @@ impl Core {
             }
             // El master no se guarda nunca: solo se muestra.
             Setting::HeadphoneVolume(v) => {
-                // En silencio, el mínimo es el eco de lo que mandó NovaDeck; otro valor es
-                // la rueda: quita el silencio.
-                if v != MASTER_SILENT {
-                    self.master_saved = None;
+                let mut v = v;
+                // En silencio, el mínimo es el eco de lo que mandó NovaDeck. Otro valor es
+                // la rueda subiendo desde el mínimo: se quita el silencio y se vuelve al
+                // volumen que había más lo que se subió (Jose, 2026-12-01).
+                if v != MASTER_SILENT
+                    && let Some(saved) = self.master_saved.take()
+                {
+                    let up = MASTER_SILENT.get() - v.get();
+                    v = HeadphoneVolume::clamped(saved.get().saturating_sub(up));
+                    if self.dac.is_some() {
+                        out.push(Action::Dac(Setting::HeadphoneVolume(v)));
+                    }
                 }
                 if let Some(d) = &mut self.dac {
                     d.master = v;
@@ -832,11 +840,17 @@ mod tests {
     fn mover_la_rueda_o_el_medidor_quita_el_silencio() {
         let mut core = conectado(20);
         core.on_ui(MixCmd::MasterMute(true));
-        core.on_device(evento(Setting::HeadphoneVolume(HeadphoneVolume::clamped(
-            50,
-        ))));
+        // La rueda sube 6 escalones desde el mínimo (56 → 50): vuelve a donde estaba más
+        // esos 6 (20 → 14; la escala va invertida).
+        let rueda = || evento(Setting::HeadphoneVolume(HeadphoneVolume::clamped(50)));
+        assert_eq!(core.on_device(rueda()), [vol(14)]);
+        assert_eq!(core.dac.unwrap().master.get(), 14);
         assert!(!core.master_muted());
         assert!(core.on_ui(MixCmd::MasterMute(false)).is_empty()); // nada que devolver
+        // Sin pasarse del máximo.
+        let mut alto = conectado(2);
+        alto.on_ui(MixCmd::MasterMute(true));
+        assert_eq!(alto.on_device(rueda()), [vol(0)]);
         core.on_ui(MixCmd::MasterMute(true));
         assert_eq!(
             core.on_ui(MixCmd::Master(HeadphoneVolume::clamped(30))),

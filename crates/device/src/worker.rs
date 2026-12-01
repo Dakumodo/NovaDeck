@@ -31,6 +31,9 @@ pub struct Timing {
     pub sonar_refresh: Duration,
     /// Timeout de cada lectura de COL02: lo que tarda la escucha en ver que debe parar.
     pub listen_timeout_ms: i32,
+    /// Espera antes de una relectura pedida: con el headset recién conectado el DAC aún
+    /// devuelve sus versiones a cero (verificado el 2026-12-01).
+    pub resync_delay: Duration,
 }
 
 impl Default for Timing {
@@ -39,6 +42,7 @@ impl Default for Timing {
             reconnect: Duration::from_secs(2),
             sonar_refresh: Duration::from_secs(60),
             listen_timeout_ms: 250,
+            resync_delay: Duration::from_secs(3),
         }
     }
 }
@@ -124,8 +128,8 @@ impl Device {
         let _ = self.tx.send(Input::Write(setting));
     }
 
-    /// Pide releer el aparato; con base responde con [`DeviceEvent::Resynced`]. Varias
-    /// peticiones seguidas se juntan en una.
+    /// Pide releer el aparato; con base responde con [`DeviceEvent::Resynced`] pasado
+    /// [`Timing::resync_delay`]. Varias peticiones seguidas se juntan en una.
     pub fn resync(&self) {
         let _ = self.tx.send(Input::Resync);
     }
@@ -292,14 +296,27 @@ impl<C: Connector> Worker<C> {
     fn serve(&mut self, mut link: Link<C::Port>) -> Flow {
         let mut pending: Vec<Setting> = Vec::new();
         let mut next_refresh = Instant::now() + self.timing.sonar_refresh;
+        // Relectura pedida y cuándo toca (varias peticiones se juntan en una).
+        let mut resync_at: Option<Instant> = None;
         loop {
-            let wait = next_refresh.saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            if resync_at.is_some_and(|t| t <= now) {
+                resync_at = None;
+                match sync(&mut link.cmd) {
+                    Ok(s) => self.emit(DeviceEvent::Resynced(Box::new(s))),
+                    Err(e) => self.emit(DeviceEvent::Error(format!("fallo al releer: {e}"))),
+                }
+            }
+            let due = resync_at.map_or(next_refresh, |t| t.min(next_refresh));
+            let wait = due.saturating_duration_since(Instant::now());
             let first = match self.rx.recv_timeout(wait) {
                 Ok(input) => input,
                 Err(RecvTimeoutError::Timeout) => {
-                    next_refresh = Instant::now() + self.timing.sonar_refresh;
-                    if sonar(&mut link.cmd, true).is_err() {
-                        return self.lose(link);
+                    if next_refresh <= Instant::now() {
+                        next_refresh = Instant::now() + self.timing.sonar_refresh;
+                        if sonar(&mut link.cmd, true).is_err() {
+                            return self.lose(link);
+                        }
                     }
                     continue;
                 }
@@ -309,12 +326,13 @@ impl<C: Connector> Worker<C> {
                 }
             };
             // Lo que ya esté en cola se atiende de una vez: así se agrupan las escrituras.
-            let mut resync = false;
             let mut next = Some(first);
             while let Some(input) = next {
                 match input {
                     Input::Write(s) => coalesce::push(&mut pending, s),
-                    Input::Resync => resync = true,
+                    Input::Resync => {
+                        resync_at.get_or_insert(Instant::now() + self.timing.resync_delay);
+                    }
                     Input::Report(g, r) if g == link.generation => self.emit(match r {
                         Ok(e) => DeviceEvent::Event(e),
                         Err(e) => DeviceEvent::BadReport(e),
@@ -331,13 +349,6 @@ impl<C: Connector> Worker<C> {
             }
             if flush(&mut link.cmd, &mut pending).is_err() {
                 return self.lose(link);
-            }
-            // Después de escribir: la relectura ya ve lo escrito.
-            if resync {
-                match sync(&mut link.cmd) {
-                    Ok(s) => self.emit(DeviceEvent::Resynced(Box::new(s))),
-                    Err(e) => self.emit(DeviceEvent::Error(format!("fallo al releer: {e}"))),
-                }
             }
         }
     }
@@ -521,6 +532,7 @@ mod tests {
             reconnect: Duration::from_millis(10),
             sonar_refresh: Duration::from_secs(60),
             listen_timeout_ms: 10,
+            resync_delay: Duration::from_millis(150),
         }
     }
 
@@ -617,6 +629,12 @@ mod tests {
         assert!(matches!(next(&rx), DeviceEvent::Connected(_)));
         let antes = log.lock().unwrap().len();
         d.resync();
+        // Espera antes de releer: el DAC aún no tiene las versiones del headset recién
+        // conectado (verificado el 2026-12-01).
+        assert!(
+            rx.recv_timeout(Duration::from_millis(60)).is_err(),
+            "releyó sin esperar"
+        );
         let DeviceEvent::Resynced(s) = next(&rx) else {
             panic!("se esperaba Resynced")
         };

@@ -148,7 +148,7 @@ fn focus_rect(c: Control) -> (Rect, f32) {
         Control::Mute(i) => (mute_button(i).inset(-3.0), 18.0),
         Control::Crossfader => (cross_hit(), 12.0),
         Control::OpenMain => (open_button().inset(-3.0), 24.0),
-        Control::Mic => (Rect::new(0.0, 0.0, 0.0, 0.0), 0.0),
+        Control::Mic | Control::Apps(_) => (Rect::new(0.0, 0.0, 0.0, 0.0), 0.0),
     }
 }
 

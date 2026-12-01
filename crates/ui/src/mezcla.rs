@@ -26,20 +26,28 @@ use crate::{Align, Canvas, Font, Key, View};
 
 pub use crate::model::{AppChip, DacLink, MixCmd, MixState, channel_name};
 
-/// Orden de Tab: general, cada canal (fader y silencio), ChatMix, micro.
-const ORDER: [Control; 11] = [
+/// Orden de Tab: general, cada canal (fader, silencio y sus apps), ChatMix, micro.
+const ORDER: [Control; 15] = [
     Control::Master,
     Control::Fader(0),
     Control::Mute(0),
+    Control::Apps(0),
     Control::Fader(1),
     Control::Mute(1),
+    Control::Apps(1),
     Control::Fader(2),
     Control::Mute(2),
+    Control::Apps(2),
     Control::Fader(3),
     Control::Mute(3),
+    Control::Apps(3),
     Control::Crossfader,
     Control::Mic,
 ];
+
+/// Lo que hay que mover el ratón (DIP) con una app pulsada para que sea un arrastre y no
+/// un clic.
+const DRAG_THRESHOLD: f32 = 4.0;
 
 // --- Distribución -------------------------------------------------------------------
 
@@ -306,8 +314,24 @@ impl Layout {
             Control::Mute(i) => (self.mute_button(i).inset(-4.0), 19.0),
             Control::Crossfader => (self.cross_hit(), 14.0),
             Control::Mic => (self.mic_hit().inset(-4.0), 10.0),
-            Control::OpenMain => (Rect::new(0.0, 0.0, 0.0, 0.0), 0.0),
+            // Las apps muestran su propia marca (anillo en la app marcada).
+            Control::OpenMain | Control::Apps(_) => (Rect::new(0.0, 0.0, 0.0, 0.0), 0.0),
         }
+    }
+
+    /// Canal y posición de la app visible bajo `(x, y)`.
+    fn chip_at(&self, apps: &[Vec<AppChip>; 4], x: f32, y: f32) -> Option<(usize, usize)> {
+        (0..4).find_map(|i| {
+            chip_rects(self.apps_zone(i), apps[i].len(), self.narrow())
+                .iter()
+                .position(|r| r.contains(x, y))
+                .map(|k| (i, k))
+        })
+    }
+
+    /// Canal cuya tira está bajo `(x, y)` (sin contar la del general).
+    fn strip_at(&self, x: f32, y: f32) -> Option<usize> {
+        (0..4).find(|&i| self.strip(i).contains(x, y))
     }
 
     /// Control bajo el ratón (para pulsar).
@@ -413,11 +437,55 @@ fn apps_view(zone: Rect, n: usize, narrow: bool) -> AppsView {
     }
 }
 
+/// Rect de cada una de las `n` apps **visibles** de una zona (sin el hueco de las que no
+/// caben): la fila entera en modo lista, el icono en modo solo iconos.
+fn chip_rects(zone: Rect, n: usize, narrow: bool) -> Vec<Rect> {
+    match apps_view(zone, n, narrow) {
+        AppsView::Empty => Vec::new(),
+        AppsView::List { shown, .. } => (0..shown)
+            .map(|k| Rect::new(zone.x, zone.y + k as f32 * APP_ROW_H, zone.w, APP_ROW_H))
+            .collect(),
+        AppsView::Icons {
+            size,
+            gap,
+            per_row,
+            shown,
+            more,
+        } => {
+            let total = shown + usize::from(more > 0);
+            (0..shown)
+                .map(|idx| icon_slot(zone, size, gap, per_row, total, idx))
+                .collect()
+        }
+    }
+}
+
+/// Hueco `idx` (de `total`) en modo solo iconos: filas centradas.
+fn icon_slot(zone: Rect, size: f32, gap: f32, per_row: usize, total: usize, idx: usize) -> Rect {
+    let (row, col) = (idx / per_row, idx % per_row);
+    let in_row = per_row.min(total - row * per_row);
+    let row_w = in_row as f32 * (size + gap) - gap;
+    let x = zone.center_x() - row_w / 2.0 + col as f32 * (size + gap);
+    let cy = zone.y + row as f32 * APP_ROW_H + APP_ROW_H / 2.0;
+    Rect::new(x, cy - size / 2.0, size, size)
+}
+
 // --- Pantalla -----------------------------------------------------------------------
+
+/// Una app pulsada con el ratón: se vuelve arrastre al alejarse más de
+/// [`DRAG_THRESHOLD`].
+#[derive(Clone, Debug)]
+struct ChipDrag {
+    exe: String,
+    start: (f32, f32),
+    at: (f32, f32),
+    moving: bool,
+}
 
 pub struct Mezcla {
     model: Model,
     layout: Layout,
+    drag_chip: Option<ChipDrag>,
 }
 
 impl Mezcla {
@@ -425,6 +493,7 @@ impl Mezcla {
         Self {
             model: Model::new(state),
             layout: Layout::new(PREFERRED.0, PREFERRED.1),
+            drag_chip: None,
         }
     }
 
@@ -455,8 +524,39 @@ impl Mezcla {
             Control::Fader(i) => m.set_level(i, fader_level_at(l.fader_track(i), y)),
             Control::Crossfader => m.set_pos(crossfader_pos_at(l.cross_track(), x)),
             Control::Mic => m.set_mic(l.mic_at(x)),
-            Control::Mute(_) | Control::OpenMain => false,
+            Control::Mute(_) | Control::OpenMain | Control::Apps(_) => false,
         }
+    }
+
+    /// Pulsar sobre una app: la marca y empieza un posible arrastre.
+    fn press_chip(&mut self, x: f32, y: f32) -> bool {
+        let Some((i, k)) = self.layout.chip_at(&self.model.state.apps, x, y) else {
+            return false;
+        };
+        let exe = self.model.state.apps[i][k].exe.clone();
+        self.model.select(&exe);
+        self.model.show_focus = false;
+        self.drag_chip = Some(ChipDrag {
+            exe,
+            start: (x, y),
+            at: (x, y),
+            moving: false,
+        });
+        true
+    }
+
+    /// Soltar la app arrastrada en `(x, y)`: si cae en la tira de otro canal, se mueve.
+    fn drop_chip(&mut self, d: ChipDrag, x: f32, y: f32) -> bool {
+        if !d.moving {
+            return false;
+        }
+        // El canal de origen se busca ahora: la lista puede haber cambiado a mitad.
+        let from = self.model.find_app(&d.exe).map(|(i, _)| i);
+        if let (Some(from), Some(to)) = (from, self.layout.strip_at(x, y)) {
+            self.model.selected = Some(d.exe);
+            self.model.move_selected(from, to);
+        }
+        true // se quita la copia que seguía al ratón
     }
 }
 
@@ -496,11 +596,17 @@ impl View for Mezcla {
             let (r, radius) = self.layout.focus_rect(m.focus);
             c.stroke(r, radius, 2.0, ACCENT);
         }
+        self.paint_chip_drag(c);
     }
 
     fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if self.press_chip(x, y) {
+            return true;
+        }
+        // Un clic fuera de las apps desmarca la marcada.
+        let deselected = self.model.selected.take().is_some();
         let Some(ctl) = self.layout.hit(x, y).filter(|&c| self.model.enabled(c)) else {
-            return false;
+            return deselected;
         };
         self.model.focus = ctl;
         self.model.show_focus = false;
@@ -512,6 +618,12 @@ impl View for Mezcla {
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(d) = &mut self.drag_chip {
+            d.at = (x, y);
+            let (dx, dy) = (x - d.start.0, y - d.start.1);
+            d.moving |= dx.hypot(dy) > DRAG_THRESHOLD;
+            return d.moving;
+        }
         if let Some(ctl) = self.model.drag {
             return self.pointer(ctl, x, y);
         }
@@ -523,9 +635,12 @@ impl View for Mezcla {
         true
     }
 
-    fn mouse_up(&mut self, _x: f32, _y: f32) -> bool {
+    fn mouse_up(&mut self, x: f32, y: f32) -> bool {
         self.model.drag = None;
-        false
+        match self.drag_chip.take() {
+            Some(d) => self.drop_chip(d, x, y),
+            None => false,
+        }
     }
 
     fn mouse_leave(&mut self) -> bool {
@@ -540,6 +655,9 @@ impl View for Mezcla {
     }
 
     fn key(&mut self, key: Key, shift: bool) -> bool {
+        if key == Key::Escape && self.drag_chip.take().is_some() {
+            return true;
+        }
         self.model.key(&ORDER, key, shift)
     }
 }
@@ -988,6 +1106,7 @@ impl Mezcla {
 
         // Apps que suenan en el canal.
         self.paint_apps(c, l.apps_zone(i), &self.model.state.apps[i], color);
+        self.paint_selected(c, i);
     }
 
     /// Icono de una app, o su inicial en un círculo del color del canal si no tiene.
@@ -1041,12 +1160,7 @@ impl Mezcla {
             } => {
                 let total = shown + usize::from(more > 0);
                 for idx in 0..total {
-                    let (row, col) = (idx / per_row, idx % per_row);
-                    let in_row = per_row.min(total - row * per_row);
-                    let row_w = in_row as f32 * (size + gap) - gap;
-                    let x = zone.center_x() - row_w / 2.0 + col as f32 * (size + gap);
-                    let cy = zone.y + row as f32 * APP_ROW_H + APP_ROW_H / 2.0;
-                    let r = Rect::new(x, cy - size / 2.0, size, size);
+                    let r = icon_slot(zone, size, gap, per_row, total, idx);
                     if let Some(app) = apps[..shown].get(idx) {
                         Self::app_icon(c, app, r, color);
                     } else {
@@ -1061,6 +1175,43 @@ impl Mezcla {
                 }
             }
         }
+    }
+
+    /// Anillo en la app marcada del canal `i`, si está visible.
+    fn paint_selected(&self, c: &Canvas<'_>, i: usize) {
+        let m = &self.model;
+        let Some(exe) = m.selected.as_deref() else {
+            return;
+        };
+        let apps = &m.state.apps[i];
+        let Some(k) = apps.iter().position(|a| a.exe.eq_ignore_ascii_case(exe)) else {
+            return;
+        };
+        let l = &self.layout;
+        if let Some(r) = chip_rects(l.apps_zone(i), apps.len(), l.narrow()).get(k) {
+            let ring = r.inset(-2.0);
+            c.stroke(ring, (ring.h / 2.0).min(8.0), 2.0, ACCENT);
+        }
+    }
+
+    /// Mientras se arrastra una app: la tira destino resaltada y la app bajo el ratón.
+    fn paint_chip_drag(&self, c: &Canvas<'_>) {
+        let Some(d) = self.drag_chip.as_ref().filter(|d| d.moving) else {
+            return;
+        };
+        let m = &self.model;
+        let Some((from, k)) = m.find_app(&d.exe) else {
+            return;
+        };
+        let l = &self.layout;
+        if let Some(to) = l.strip_at(d.at.0, d.at.1).filter(|&to| to != from) {
+            let color = channel_color(Channel::ALL[to]);
+            c.stroke(l.strip(to), 18.0, 2.0, color);
+        }
+        let app = &m.state.apps[from][k];
+        let r = Rect::centered(d.at.0, d.at.1, 20.0, 20.0);
+        c.fill(r.inset(-4.0), 8.0, RAISED);
+        Self::app_icon(c, app, r, channel_color(Channel::ALL[from]));
     }
 
     fn paint_chatmix(&self, c: &Canvas<'_>) {
@@ -1516,5 +1667,201 @@ mod tests {
         assert!(m.key(Key::Space, false));
         assert_eq!(m.take_commands(), [MixCmd::Mute(Channel::Game, true)]);
         assert!(m.state().channels[0].muted);
+    }
+
+    // --- Mover apps entre canales (D18) ---
+
+    fn con_apps() -> MixState {
+        MixState {
+            apps: [
+                vec![AppChip::named("Steam")],
+                vec![AppChip::named("Discord")],
+                vec![],
+                vec![],
+            ],
+            ..conectado()
+        }
+    }
+
+    fn assign(exe: &str, channel: Channel) -> MixCmd {
+        MixCmd::Assign {
+            exe: exe.into(),
+            channel,
+        }
+    }
+
+    /// Centro de la miniatura `k` del canal `i`.
+    fn chip(m: &Mezcla, i: usize, k: usize) -> (f32, f32) {
+        let l = &m.layout;
+        let r = chip_rects(l.apps_zone(i), m.state().apps[i].len(), l.narrow())[k];
+        (r.center_x(), r.center_y())
+    }
+
+    fn centro(r: Rect) -> (f32, f32) {
+        (r.center_x(), r.center_y())
+    }
+
+    fn arrastrar(m: &mut Mezcla, from: (f32, f32), to: (f32, f32)) {
+        m.mouse_down(from.0, from.1);
+        m.mouse_move(from.0 + 10.0, from.1 + 10.0);
+        m.mouse_move(to.0, to.1);
+        m.mouse_up(to.0, to.1);
+    }
+
+    fn nombres(m: &Mezcla, i: usize) -> Vec<&str> {
+        m.state().apps[i].iter().map(|a| a.name.as_str()).collect()
+    }
+
+    #[test]
+    fn arrastrar_una_app_a_otra_tira_la_asigna() {
+        let mut m = Mezcla::new(con_apps());
+        let media = centro(m.layout.strip(2));
+        let steam = chip(&m, 0, 0);
+        arrastrar(&mut m, steam, media);
+        assert_eq!(m.take_commands(), [assign("Steam", Channel::Media)]);
+        assert_eq!(nombres(&m, 2), ["Steam"]);
+        assert!(m.state().apps[0].is_empty());
+    }
+
+    #[test]
+    fn un_clic_sin_mover_solo_marca() {
+        let mut m = Mezcla::new(con_apps());
+        let (x, y) = chip(&m, 0, 0);
+        assert!(m.mouse_down(x, y));
+        m.mouse_move(x + 3.0, y); // por debajo del umbral
+        m.mouse_up(x + 3.0, y);
+        assert!(m.take_commands().is_empty());
+        assert_eq!(m.model.selected.as_deref(), Some("Steam"));
+        assert_eq!(m.model.focus, Control::Apps(0));
+        // Un clic fuera desmarca.
+        m.mouse_down(5.0, 5.0);
+        assert_eq!(m.model.selected, None);
+    }
+
+    #[test]
+    fn soltar_en_la_misma_tira_en_la_general_o_fuera_no_hace_nada() {
+        let mut m = Mezcla::new(con_apps());
+        let destinos = [
+            centro(m.layout.strip(0)),
+            centro(m.layout.strips[0]),
+            (5.0, 5.0),
+        ];
+        for to in destinos {
+            let steam = chip(&m, 0, 0);
+            arrastrar(&mut m, steam, to);
+            assert!(m.take_commands().is_empty(), "{to:?}");
+            assert_eq!(nombres(&m, 0), ["Steam"]);
+        }
+    }
+
+    #[test]
+    fn escape_cancela_el_arrastre() {
+        let mut m = Mezcla::new(con_apps());
+        let (x, y) = chip(&m, 0, 0);
+        let media = centro(m.layout.strip(2));
+        m.mouse_down(x, y);
+        m.mouse_move(media.0, media.1);
+        assert!(m.key(Key::Escape, false));
+        m.mouse_up(media.0, media.1);
+        assert!(m.take_commands().is_empty());
+    }
+
+    #[test]
+    fn llega_otra_lista_a_mitad_del_arrastre() {
+        let mut m = Mezcla::new(con_apps());
+        let (x, y) = chip(&m, 0, 0);
+        m.mouse_down(x, y);
+        m.mouse_move(x + 10.0, y + 10.0);
+        let mut nueva = con_apps();
+        nueva.apps[0] = vec![AppChip::named("Chrome"), AppChip::named("Steam")];
+        m.set_state(nueva);
+        let chat = centro(m.layout.strip(1));
+        m.mouse_move(chat.0, chat.1);
+        m.mouse_up(chat.0, chat.1);
+        assert_eq!(m.take_commands(), [assign("Steam", Channel::Chat)]);
+        assert_eq!(nombres(&m, 0), ["Chrome"]);
+        assert_eq!(nombres(&m, 1), ["Discord", "Steam"]);
+    }
+
+    #[test]
+    fn flechas_mueven_la_marcada_sin_dar_la_vuelta() {
+        let mut m = Mezcla::new(con_apps());
+        let (x, y) = chip(&m, 0, 0);
+        m.mouse_down(x, y);
+        m.mouse_up(x, y);
+        m.key(Key::Right, false);
+        m.key(Key::Right, false);
+        assert_eq!(
+            m.take_commands(),
+            [
+                assign("Steam", Channel::Chat),
+                assign("Steam", Channel::Media)
+            ]
+        );
+        assert_eq!(m.model.focus, Control::Apps(2));
+        assert_eq!(m.model.selected.as_deref(), Some("Steam"));
+        m.key(Key::Left, false);
+        m.key(Key::Left, false);
+        m.key(Key::Left, false); // ya en Game: no da la vuelta
+        assert_eq!(
+            m.take_commands(),
+            [
+                assign("Steam", Channel::Chat),
+                assign("Steam", Channel::Game)
+            ]
+        );
+        for _ in 0..3 {
+            m.key(Key::Right, false);
+        }
+        m.key(Key::Right, false); // ya en Aux
+        assert_eq!(m.take_commands().len(), 3);
+        assert_eq!(m.model.focus, Control::Apps(3));
+    }
+
+    #[test]
+    fn flechas_arriba_y_abajo_cambian_la_marcada_en_el_canal() {
+        let mut s = con_apps();
+        s.apps[0] = vec![AppChip::named("Chrome"), AppChip::named("Steam")];
+        let mut m = Mezcla::new(s);
+        m.model.focus = Control::Mute(0);
+        m.key(Key::Tab, false);
+        assert_eq!(m.model.selected.as_deref(), Some("Chrome"));
+        m.key(Key::Down, false);
+        assert_eq!(m.model.selected.as_deref(), Some("Steam"));
+        m.key(Key::Down, false); // la última: se queda
+        assert_eq!(m.model.selected.as_deref(), Some("Steam"));
+        m.key(Key::Up, false);
+        assert_eq!(m.model.selected.as_deref(), Some("Chrome"));
+        assert!(m.take_commands().is_empty());
+        m.key(Key::Escape, false);
+        assert_eq!(m.model.selected, None);
+    }
+
+    #[test]
+    fn si_la_marcada_deja_de_sonar_se_desmarca() {
+        let mut m = Mezcla::new(con_apps());
+        let (x, y) = chip(&m, 1, 0);
+        m.mouse_down(x, y);
+        m.mouse_up(x, y);
+        assert_eq!(m.model.focus, Control::Apps(1));
+        let mut sin = con_apps();
+        sin.apps[1].clear();
+        m.set_state(sin);
+        assert_eq!(m.model.selected, None);
+        assert_eq!(m.model.focus, Control::Fader(1));
+    }
+
+    #[test]
+    fn tab_pasa_por_las_apps_solo_si_hay() {
+        let mut m = Mezcla::new(con_apps());
+        m.model.focus = Control::Mute(0);
+        m.key(Key::Tab, false);
+        assert_eq!(m.model.focus, Control::Apps(0));
+        assert_eq!(m.model.selected.as_deref(), Some("Steam"));
+        m.key(Key::Tab, false); // salir de las apps desmarca
+        assert_eq!(m.model.selected, None);
+        m.model.focus = Control::Mute(2);
+        m.key(Key::Tab, false);
+        assert_eq!(m.model.focus, Control::Fader(3)); // Media no tiene apps
     }
 }

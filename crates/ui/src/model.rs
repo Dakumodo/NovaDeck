@@ -132,6 +132,9 @@ pub(crate) enum Control {
     Mic,
     /// Botón "Abrir NovaDeck" del panel.
     OpenMain,
+    /// Las apps del canal `i` (Mezcla): ←/→ mueven la marcada de canal, ↑/↓ cambian
+    /// cuál está marcada.
+    Apps(usize),
 }
 
 impl Control {
@@ -197,6 +200,8 @@ pub(crate) struct Model {
     pub hover: Option<Control>,
     /// El anillo de foco solo se ve al usar el teclado (como `:focus-visible`).
     pub show_focus: bool,
+    /// Exe de la app marcada (Mezcla), tal cual viene en [`AppChip::exe`].
+    pub selected: Option<String>,
     cmds: Vec<MixCmd>,
 }
 
@@ -208,6 +213,7 @@ impl Model {
             drag: None,
             hover: None,
             show_focus: false,
+            selected: None,
             cmds: Vec::new(),
         }
     }
@@ -226,6 +232,7 @@ impl Model {
             return false;
         }
         self.state = new;
+        self.follow_selected();
         if !self.enabled(self.focus) {
             self.focus = Control::Fader(0);
         }
@@ -241,8 +248,93 @@ impl Model {
     }
 
     pub fn enabled(&self, c: Control) -> bool {
+        if let Control::Apps(i) = c {
+            return !self.state.apps[i].is_empty();
+        }
         !c.needs_dac()
             || (self.connected() && (c != Control::Master || self.state.master.is_some()))
+    }
+
+    // Apps marcadas y movidas de canal.
+
+    /// Canal y posición de la app `exe` en el estado.
+    pub fn find_app(&self, exe: &str) -> Option<(usize, usize)> {
+        self.state.apps.iter().enumerate().find_map(|(i, list)| {
+            list.iter()
+                .position(|a| a.exe.eq_ignore_ascii_case(exe))
+                .map(|k| (i, k))
+        })
+    }
+
+    /// Marca la app `exe` y pone el foco en las apps de su canal.
+    pub fn select(&mut self, exe: &str) {
+        if let Some((i, _)) = self.find_app(exe) {
+            self.selected = Some(exe.to_string());
+            self.focus = Control::Apps(i);
+        }
+    }
+
+    /// Tras un estado nuevo, la marcada sigue a su app (puede haber cambiado de canal); si
+    /// ya no suena, se desmarca y el foco vuelve al fader de su canal.
+    fn follow_selected(&mut self) {
+        let Some(exe) = &self.selected else { return };
+        match (self.find_app(exe), self.focus) {
+            (Some((i, _)), Control::Apps(_)) => self.focus = Control::Apps(i),
+            (Some(_), _) => {}
+            (None, focus) => {
+                self.selected = None;
+                if let Control::Apps(i) = focus {
+                    self.focus = Control::Fader(i);
+                }
+            }
+        }
+    }
+
+    /// Mueve la app marcada del canal `from` al `to`: cambia la copia local, manda la
+    /// orden y la deja marcada en su nueva tira.
+    pub fn move_selected(&mut self, from: usize, to: usize) -> bool {
+        let Some(exe) = self.selected.clone() else {
+            return false;
+        };
+        if from == to || to >= Channel::ALL.len() {
+            return false;
+        }
+        let Some(k) = self.state.apps[from]
+            .iter()
+            .position(|a| a.exe.eq_ignore_ascii_case(&exe))
+        else {
+            return false;
+        };
+        let chip = self.state.apps[from].remove(k);
+        let list = &mut self.state.apps[to];
+        list.push(chip);
+        list.sort_by_key(|a| a.name.to_lowercase());
+        self.cmds.push(MixCmd::Assign {
+            exe,
+            channel: Channel::ALL[to],
+        });
+        self.focus = Control::Apps(to);
+        true
+    }
+
+    /// ↑/↓ en las apps del canal `i`: marca la anterior o la siguiente (sin salir).
+    fn step_selected(&mut self, i: usize, back: bool) -> bool {
+        let list = &self.state.apps[i];
+        let cur = self
+            .selected
+            .as_deref()
+            .and_then(|exe| list.iter().position(|a| a.exe.eq_ignore_ascii_case(exe)));
+        let next = match (cur, back) {
+            (None, _) => 0,
+            (Some(k), true) => k.saturating_sub(1),
+            (Some(k), false) => (k + 1).min(list.len().saturating_sub(1)),
+        };
+        let Some(app) = list.get(next) else {
+            return false;
+        };
+        let changed = cur != Some(next);
+        self.selected = Some(app.exe.clone());
+        changed
     }
 
     // Cambios de valor: se aplican en la copia local y se encola la orden.
@@ -324,6 +416,11 @@ impl Model {
             i = if back { (i + n - 1) % n } else { (i + 1) % n };
             if self.enabled(order[i]) {
                 self.focus = order[i];
+                // Entrar en las apps de un canal marca la primera; salir desmarca.
+                self.selected = match self.focus {
+                    Control::Apps(c) => self.state.apps[c].first().map(|a| a.exe.clone()),
+                    _ => None,
+                };
                 return;
             }
         }
@@ -355,6 +452,14 @@ impl Model {
                 matches!(key, Key::Space | Key::Enter) && self.press(c)
             }
             Control::Crossfader => crossfader_key(self.pos(), key).is_some_and(|p| self.set_pos(p)),
+            Control::Apps(i) => match key {
+                Key::Left => i > 0 && self.move_selected(i, i - 1),
+                Key::Right => self.move_selected(i, i + 1),
+                Key::Up => self.step_selected(i, true),
+                Key::Down => self.step_selected(i, false),
+                Key::Escape => self.selected.take().is_some(),
+                _ => false,
+            },
             Control::Mic => {
                 let cur = self.state.mic_volume.get();
                 let next = match key {
@@ -391,7 +496,7 @@ impl Model {
                 let v = (i32::from(self.state.mic_volume.get()) + notches).clamp(1, 10);
                 self.set_mic(v as u8)
             }
-            Control::Mute(_) | Control::OpenMain => false,
+            Control::Mute(_) | Control::OpenMain | Control::Apps(_) => false,
         }
     }
 

@@ -109,8 +109,10 @@ estado del aparato.
 - **Mezcla**: master (57 escalones), canales con mute, micro, ChatMix (25 posiciones con
   marca de centro), Stream Mix.
 - **Ecualizador**: preset + curva de 10 bandas arrastrable en dB.
-- **Aparato**: ANC/transparencia, sidetone, ganancia, Line Out, Bluetooth, wireless,
-  pantalla, LED, auto-apagado, baterías, firmware.
+- **Auriculares** (hecha, 2026-12-01, distribución C): ANC/transparencia, sidetone,
+  ganancia, Line Out, Bluetooth, wireless, pantalla del DAC (recordada y aplicada al
+  conectar), LED, auto-apagado, baterías, firmware. Diseño:
+  `docs/superpowers/specs/2026-12-01-seccion-auriculares-design.md`.
 - ~~**Apps**~~: descartada por D18; las apps se asignan desde Mezcla.
 - **Perfiles**: crear, duplicar, renombrar, borrar.
 - **Ajustes**: iniciar con Windows, aplicar perfil al arrancar, logs, diagnóstico.

@@ -119,8 +119,16 @@ pub enum MixCmd {
         exe: String,
         channel: Channel,
     },
-    /// Elegir un `.exe` con el diálogo de archivos para meterlo en `channel`.
+    /// Botón "+" de `channel`: pedir la lista de apps abiertas (la vista la muestra con
+    /// `Mezcla::open_picker`).
     PickExe(Channel),
+    /// En esa lista se eligió `exe` para `channel`.
+    PickedApp {
+        exe: String,
+        channel: Channel,
+    },
+    /// En esa lista se pidió buscar el `.exe` a mano (diálogo de archivos).
+    BrowseExe(Channel),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +247,11 @@ impl Model {
             self.focus = Control::Fader(0);
         }
         true
+    }
+
+    /// Orden de la vista que no pasa por un control (listas emergentes).
+    pub fn push(&mut self, cmd: MixCmd) {
+        self.cmds.push(cmd);
     }
 
     pub fn take_commands(&mut self) -> Vec<MixCmd> {

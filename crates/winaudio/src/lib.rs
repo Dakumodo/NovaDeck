@@ -3,6 +3,7 @@
 //! - [`AudioSessions`]: trait fino sobre CoreAudio, para testear con implementaciones falsas.
 //! - [`Applier`]: lógica pura que aplica la mezcla y recuerda los volúmenes originales
 //!   para devolverlos (doc 03 §4).
+//! - [`pick_apps`]: apps abiertas con ventana (botón "+" de Mezcla).
 //! - [`CoreAudio`]: implementación real. **Usarla siempre desde el mismo hilo** (COM se
 //!   inicializa por hilo y sus objetos no son `Send`).
 //!
@@ -11,12 +12,14 @@
 mod appinfo;
 mod apply;
 mod com;
+mod running;
 
 use std::io;
 
 pub use appinfo::{AppDetails, AppIcon, app_details};
 pub use apply::{Applier, ApplyReport, Original, restore_by_exe};
 pub use com::CoreAudio;
+pub use running::{TopWindow, pick_apps, running_apps};
 
 /// Una sesión de audio de una app.
 #[derive(Clone, Debug, PartialEq)]

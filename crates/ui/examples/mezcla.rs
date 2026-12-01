@@ -40,7 +40,10 @@ impl Demo {
                         list.sort_by_key(|a| a.name.to_lowercase());
                     }
                 }
-                MixCmd::OpenMain | MixCmd::PickExe(_) => {}
+                MixCmd::OpenMain
+                | MixCmd::PickExe(_)
+                | MixCmd::PickedApp { .. }
+                | MixCmd::BrowseExe(_) => {}
             }
         }
         self.screen.set_state(self.state.clone()) || changed

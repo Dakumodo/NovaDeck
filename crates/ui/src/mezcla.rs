@@ -507,6 +507,32 @@ fn overflow_rect(zone: Rect, n: usize, narrow: bool) -> Option<Rect> {
     }
 }
 
+/// La tarjeta que contiene estas filas (inversa de [`rows_in`]).
+fn rows_in_card(rows: &[Rect]) -> Rect {
+    let (first, last) = (rows[0], rows[rows.len() - 1]);
+    Rect::new(
+        first.x - CARD_PAD,
+        first.y - CARD_PAD,
+        first.w + 2.0 * CARD_PAD,
+        last.bottom() - first.y + 2.0 * CARD_PAD,
+    )
+}
+
+/// Filas de una tarjeta flotante, de arriba abajo.
+fn rows_in(card: Rect) -> Vec<Rect> {
+    let rows = ((card.h - 2.0 * CARD_PAD) / APP_ROW_H).round() as usize;
+    (0..rows)
+        .map(|r| {
+            Rect::new(
+                card.x + CARD_PAD,
+                card.y + CARD_PAD + r as f32 * APP_ROW_H,
+                card.w - 2.0 * CARD_PAD,
+                APP_ROW_H,
+            )
+        })
+        .collect()
+}
+
 /// Margen interior de la tarjeta de las apps que no caben, y separación con la ventana.
 const CARD_PAD: f32 = 4.0;
 const CARD_MARGIN: f32 = 8.0;
@@ -530,6 +556,16 @@ pub struct Mezcla {
     drag_chip: Option<ChipDrag>,
     /// Canal con la tarjeta de las apps que no caben abierta.
     overflow: Option<usize>,
+    /// Lista de apps abiertas del botón "+", si está abierta.
+    picker: Option<Picker>,
+}
+
+/// Lista de apps abiertas para el canal `i`; `sel` = fila marcada (ratón o teclado).
+#[derive(Clone, Debug)]
+struct Picker {
+    i: usize,
+    apps: Vec<AppChip>,
+    sel: usize,
 }
 
 impl Mezcla {
@@ -539,6 +575,7 @@ impl Mezcla {
             layout: Layout::new(PREFERRED.0, PREFERRED.1),
             drag_chip: None,
             overflow: None,
+            picker: None,
         }
     }
 
@@ -574,9 +611,20 @@ impl Mezcla {
     /// Tarjeta con las apps del canal `i` que no caben: encima de su zona de apps (o
     /// debajo si no cabe), dentro de la ventana. Con muchísimas apps se recorta.
     fn overflow_card(&self, i: usize) -> Rect {
+        self.card_rect(i, self.hidden(i))
+    }
+
+    /// Filas que caben como mucho en una tarjeta (alto de la ventana).
+    fn card_max_rows(&self) -> usize {
+        let h = self.layout.height - 2.0 * (CARD_MARGIN + CARD_PAD);
+        ((h / APP_ROW_H).floor() as usize).max(1)
+    }
+
+    /// Tarjeta flotante de `rows` filas junto a la zona de apps del canal `i`: encima (o
+    /// debajo si no cabe), dentro de la ventana; con más filas de las que caben, se recorta.
+    fn card_rect(&self, i: usize, rows: usize) -> Rect {
         let l = &self.layout;
-        let max_rows = ((l.height - 2.0 * (CARD_MARGIN + CARD_PAD)) / APP_ROW_H).floor() as usize;
-        let rows = self.hidden(i).min(max_rows.max(1));
+        let rows = rows.min(self.card_max_rows());
         let h = rows as f32 * APP_ROW_H + 2.0 * CARD_PAD;
         let strip = l.strip(i);
         let w = (strip.w - 8.0).max(CARD_MIN_W);
@@ -595,18 +643,61 @@ impl Mezcla {
 
     /// Filas de la tarjeta del canal `i`, una por app oculta (en orden).
     fn card_rows(&self, i: usize) -> Vec<Rect> {
-        let card = self.overflow_card(i);
-        let rows = ((card.h - 2.0 * CARD_PAD) / APP_ROW_H).round() as usize;
-        (0..rows)
-            .map(|r| {
-                Rect::new(
-                    card.x + CARD_PAD,
-                    card.y + CARD_PAD + r as f32 * APP_ROW_H,
-                    card.w - 2.0 * CARD_PAD,
-                    APP_ROW_H,
-                )
-            })
-            .collect()
+        rows_in(self.overflow_card(i))
+    }
+
+    // --- Lista de apps abiertas del "+" ---
+
+    /// Muestra la lista de apps abiertas para meter una en `channel` (respuesta al botón
+    /// "+"). Cierra el "…" y cualquier arrastre.
+    pub fn open_picker(&mut self, channel: Channel, apps: Vec<AppChip>) {
+        let i = Channel::ALL.iter().position(|&c| c == channel).unwrap_or(0);
+        self.overflow = None;
+        self.drag_chip = None;
+        self.picker = Some(Picker { i, apps, sel: 0 });
+    }
+
+    /// Filas de la lista abierta: las apps que caben y, la última, "Buscar .exe…".
+    fn picker_rows(&self) -> Vec<Rect> {
+        self.picker
+            .as_ref()
+            .map_or_else(Vec::new, |p| rows_in(self.card_rect(p.i, p.apps.len() + 1)))
+    }
+
+    /// Elige la fila `row` de la lista (la última = buscar a mano) y la cierra.
+    fn choose_picker(&mut self, row: usize) {
+        let Some(p) = self.picker.take() else { return };
+        let channel = Channel::ALL[p.i];
+        let last = self.card_rect(p.i, p.apps.len() + 1);
+        let rows = rows_in(last).len();
+        let cmd = match p.apps.get(row).filter(|_| row + 1 < rows) {
+            Some(app) => MixCmd::PickedApp {
+                exe: app.exe.clone(),
+                channel,
+            },
+            None => MixCmd::BrowseExe(channel),
+        };
+        self.model.push(cmd);
+    }
+
+    /// Teclas con la lista abierta: ↑/↓ mueven, Enter/Espacio eligen, Esc cierra. Las
+    /// demás no hacen nada mientras está abierta.
+    fn picker_key(&mut self, key: Key) -> bool {
+        let rows = self.picker_rows().len();
+        let Some(p) = &mut self.picker else {
+            return false;
+        };
+        match key {
+            Key::Up => p.sel = p.sel.saturating_sub(1),
+            Key::Down => p.sel = (p.sel + 1).min(rows.saturating_sub(1)),
+            Key::Enter | Key::Space => {
+                let row = p.sel;
+                self.choose_picker(row);
+            }
+            Key::Escape => self.picker = None,
+            _ => {}
+        }
+        true
     }
 
     /// Canal y posición de la app bajo `(x, y)`: en la tarjeta abierta o en las tiras.
@@ -728,10 +819,19 @@ impl View for Mezcla {
             c.stroke(r, radius, 2.0, ACCENT);
         }
         self.paint_overflow(c);
+        self.paint_picker(c);
         self.paint_chip_drag(c);
     }
 
     fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        // Lista del "+" abierta: dentro, elegir; fuera, se cierra y el clic sigue.
+        if self.picker.is_some() {
+            if let Some(row) = self.picker_rows().iter().position(|r| r.contains(x, y)) {
+                self.choose_picker(row);
+                return true;
+            }
+            self.picker = None;
+        }
         // Tarjeta abierta: dentro, solo sus apps; fuera, se cierra.
         if let Some(i) = self.overflow
             && self.overflow_card(i).contains(x, y)
@@ -767,6 +867,15 @@ impl View for Mezcla {
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.picker.is_some() {
+            let row = self.picker_rows().iter().position(|r| r.contains(x, y));
+            if let (Some(row), Some(p)) = (row, &mut self.picker)
+                && p.sel != row
+            {
+                p.sel = row;
+                return true;
+            }
+        }
         if let Some(d) = &mut self.drag_chip {
             d.at = (x, y);
             let (dx, dy) = (x - d.start.0, y - d.start.1);
@@ -804,6 +913,9 @@ impl View for Mezcla {
     }
 
     fn key(&mut self, key: Key, shift: bool) -> bool {
+        if self.picker.is_some() {
+            return self.picker_key(key);
+        }
         if key == Key::Escape && (self.drag_chip.take().is_some() || self.overflow.take().is_some())
         {
             return true;
@@ -1311,6 +1423,31 @@ impl Mezcla {
         if let Some(r) = chip_rects(l.apps_zone(i), apps.len(), l.narrow()).get(k) {
             let ring = r.inset(-2.0);
             c.stroke(ring, (ring.h / 2.0).min(8.0), 2.0, ACCENT);
+        }
+    }
+
+    /// Lista de apps abiertas del "+", encima de todo.
+    fn paint_picker(&self, c: &Canvas<'_>) {
+        let Some(p) = &self.picker else { return };
+        let rows = self.picker_rows();
+        let Some(last) = rows.last() else { return };
+        let card = rows_in_card(&rows);
+        c.fill(card, 10.0, RAISED);
+        c.stroke(card, 10.0, 1.0, BORDER);
+        let color = channel_color(Channel::ALL[p.i]);
+        for (k, row) in rows.iter().enumerate() {
+            if k == p.sel {
+                c.fill(*row, 8.0, soft(ACCENT));
+            }
+            if row == last {
+                let text = Rect::new(row.x + 26.0, row.y, row.w - 30.0, row.h);
+                c.text("Buscar .exe…", text, Font::Small, TEXT_3, Align::Left);
+            } else if let Some(app) = p.apps.get(k) {
+                let icon = Rect::centered(row.x + 12.0, row.center_y(), 16.0, 16.0);
+                Self::app_icon(c, app, icon, color);
+                let name = Rect::new(row.x + 26.0, row.y, row.w - 30.0, row.h);
+                c.text(&app.name, name, Font::Small, TEXT_2, Align::Left);
+            }
         }
     }
 
@@ -2209,5 +2346,93 @@ mod tests {
         m.resize(2560.0, 1380.0);
         assert_eq!(m.hidden(0), 0);
         assert_eq!(m.overflow, None);
+    }
+
+    // --- Lista de apps abiertas del "+" ---
+
+    fn abiertas(nombres: &[&str]) -> Vec<AppChip> {
+        nombres.iter().map(|n| AppChip::named(*n)).collect()
+    }
+
+    fn picked(exe: &str, channel: Channel) -> MixCmd {
+        MixCmd::PickedApp {
+            exe: exe.into(),
+            channel,
+        }
+    }
+
+    fn clic(m: &mut Mezcla, (x, y): (f32, f32)) {
+        m.mouse_down(x, y);
+        m.mouse_up(x, y);
+    }
+
+    #[test]
+    fn el_mas_abre_la_lista_de_apps_abiertas_y_elegir_asigna() {
+        let mut m = Mezcla::new(con_apps());
+        m.open_picker(Channel::Media, abiertas(&["Discord", "Spotify"]));
+        let filas = m.picker_rows();
+        assert_eq!(filas.len(), 3); // dos apps y "Buscar .exe…"
+        clic(&mut m, centro(filas[1]));
+        assert_eq!(m.take_commands(), [picked("Spotify", Channel::Media)]);
+        assert!(m.picker.is_none());
+    }
+
+    #[test]
+    fn la_ultima_fila_busca_el_exe_a_mano() {
+        let mut m = Mezcla::new(con_apps());
+        m.open_picker(Channel::Aux, abiertas(&["Discord"]));
+        let ultima = *m.picker_rows().last().unwrap();
+        clic(&mut m, centro(ultima));
+        assert_eq!(m.take_commands(), [MixCmd::BrowseExe(Channel::Aux)]);
+        assert!(m.picker.is_none());
+        // Sin apps abiertas queda solo esa fila.
+        m.open_picker(Channel::Aux, Vec::new());
+        assert_eq!(m.picker_rows().len(), 1);
+    }
+
+    #[test]
+    fn escape_o_un_clic_fuera_cierran_la_lista_sin_hacer_nada() {
+        let mut m = Mezcla::new(con_apps());
+        m.open_picker(Channel::Chat, abiertas(&["Discord"]));
+        assert!(m.key(Key::Escape, false));
+        assert!(m.picker.is_none());
+        m.open_picker(Channel::Chat, abiertas(&["Discord"]));
+        m.mouse_down(5.0, 5.0);
+        assert!(m.picker.is_none());
+        assert!(m.take_commands().is_empty());
+    }
+
+    #[test]
+    fn con_el_teclado_se_elige_en_la_lista() {
+        let mut m = Mezcla::new(con_apps());
+        m.open_picker(Channel::Game, abiertas(&["Discord", "Spotify"]));
+        m.key(Key::Up, false); // ya arriba: se queda
+        m.key(Key::Down, false);
+        m.key(Key::Enter, false);
+        assert_eq!(m.take_commands(), [picked("Spotify", Channel::Game)]);
+        m.open_picker(Channel::Game, abiertas(&["Discord"]));
+        m.key(Key::Down, false);
+        m.key(Key::Down, false); // ya en "Buscar .exe…"
+        m.key(Key::Space, false);
+        assert_eq!(m.take_commands(), [MixCmd::BrowseExe(Channel::Game)]);
+    }
+
+    #[test]
+    fn la_lista_cabe_en_la_ventana() {
+        let muchas: Vec<String> = (0..40).map(|k| format!("App{k:02}")).collect();
+        let nombres: Vec<&str> = muchas.iter().map(String::as_str).collect();
+        for (w, h) in [MINIMUM, PREFERRED, (2560.0, 1380.0)] {
+            let mut m = Mezcla::new(con_apps());
+            m.resize(w, h);
+            m.open_picker(Channel::Aux, abiertas(&nombres));
+            let ventana = Rect::new(0.0, 0.0, m.layout.width, m.layout.height);
+            let filas = m.picker_rows();
+            for r in [filas[0], *filas.last().unwrap()] {
+                assert!(
+                    ventana.contains(r.x, r.y) && ventana.contains(r.right(), r.bottom()),
+                    "{w}x{h}: {r:?}"
+                );
+            }
+        }
     }
 }

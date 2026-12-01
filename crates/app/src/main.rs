@@ -38,13 +38,13 @@ use ui::mezcla::{DacLink, Mezcla, MixCmd, MixState};
 use ui::panel::Panel;
 use ui::{Canvas, Key, Shell, TrayOptions, View, Waker};
 
-use crate::audio::{AppsByChannel, Audio, AudioCmd};
+use crate::audio::{AppsByChannel, Audio, AudioCmd, AudioEvent};
 use crate::core::{Action, Core, Link};
 use crate::saver::Saver;
 
 enum AppMsg {
     Device(DeviceEvent),
-    Apps(AppsByChannel),
+    Audio(AudioEvent),
 }
 
 fn main() -> ExitCode {
@@ -82,8 +82,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     saver.save(config.clone()); // deja el archivo creado y normalizado
     let audio = {
         let (tx, waker) = (tx.clone(), waker.clone());
-        Audio::spawn(store.clone(), config.rules.clone(), move |apps| {
-            let _ = tx.send(AppMsg::Apps(apps));
+        Audio::spawn(store.clone(), config.rules.clone(), move |e| {
+            let _ = tx.send(AppMsg::Audio(e));
             waker.wake();
         })?
     };
@@ -274,9 +274,24 @@ impl App {
                     self.shell.show_main();
                     continue;
                 }
+                // "+": primero la lista de apps abiertas (la prepara el hilo de audio).
                 MixCmd::PickExe(c) => {
                     self.pick_for = Some(*c);
+                    if let Some(h) = &self.handles {
+                        h.audio.send(AudioCmd::ListRunning);
+                    }
+                    continue;
+                }
+                MixCmd::BrowseExe(c) => {
+                    self.pick_for = Some(*c);
                     self.shell.pick_exe();
+                    continue;
+                }
+                MixCmd::PickedApp { exe, channel } => {
+                    self.pick_for = None;
+                    self.move_chip(exe, *channel);
+                    let actions = self.core.on_exe_picked(exe, *channel);
+                    self.execute(actions);
                     continue;
                 }
                 // La copia de apps cambia ya: el hilo de audio tarda en confirmarlo y
@@ -297,7 +312,13 @@ impl App {
                     let actions = self.core.on_device(e);
                     self.execute(actions);
                 }
-                AppMsg::Apps(apps) => self.apps = apps,
+                AppMsg::Audio(AudioEvent::Apps(apps)) => self.apps = apps,
+                AppMsg::Audio(AudioEvent::Running(running)) => {
+                    // Solo si el botón "+" sigue esperando la lista.
+                    if let Some(channel) = self.pick_for {
+                        self.mezcla.open_picker(channel, running);
+                    }
+                }
             }
         }
         // Se cerró el diálogo del botón "+" (cancelar no deja ruta).

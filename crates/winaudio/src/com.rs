@@ -164,7 +164,7 @@ unsafe fn take_pwstr(p: PWSTR) -> String {
 }
 
 /// Ruta completa del ejecutable de un proceso; vacía si no se puede leer.
-fn exe_path(pid: u32) -> String {
+pub(crate) fn exe_path(pid: u32) -> String {
     if pid == 0 {
         return String::new();
     }

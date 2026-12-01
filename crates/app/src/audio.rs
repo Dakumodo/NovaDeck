@@ -19,7 +19,9 @@ use mixer::{Channel, Mix, Rules};
 use store::{Originals, Store, collect_originals};
 use ui::geom::Pixels;
 use ui::mezcla::AppChip;
-use winaudio::{Applier, AudioSessions, CoreAudio, SessionInfo, app_details, restore_by_exe};
+use winaudio::{
+    Applier, AudioSessions, CoreAudio, SessionInfo, app_details, restore_by_exe, running_apps,
+};
 
 use crate::log;
 
@@ -31,13 +33,26 @@ pub enum AudioCmd {
     Mix(Mix),
     /// Asignaciones nuevas (el usuario movió una app de canal).
     Rules(Rules),
+    /// Listar las apps abiertas con ventana (botón "+"): responde con
+    /// [`AudioEvent::Running`].
+    ListRunning,
 }
 
-/// Lo que había en cola: solo cuentan la última mezcla y las últimas reglas.
+/// Avisos del hilo de audio.
+pub enum AudioEvent {
+    /// Apps que suenan en cada canal (cada vez que cambia).
+    Apps(AppsByChannel),
+    /// Apps abiertas con ventana, de la más reciente a la menos, con nombre e icono.
+    Running(Vec<AppChip>),
+}
+
+/// Lo que había en cola: solo cuentan la última mezcla y las últimas reglas; listar las
+/// apps abiertas, una vez aunque se pidiera varias.
 #[derive(Debug, Default)]
 struct Pending {
     mix: Option<Mix>,
     rules: Option<Rules>,
+    list_running: bool,
 }
 
 /// Junta `first` con lo que ya esté en cola, sin esperar.
@@ -48,6 +63,7 @@ fn drain(first: AudioCmd, rx: &Receiver<AudioCmd>) -> Pending {
         match cmd {
             AudioCmd::Mix(m) => p.mix = Some(m),
             AudioCmd::Rules(r) => p.rules = Some(r),
+            AudioCmd::ListRunning => p.list_running = true,
         }
         next = rx.try_recv().ok();
     }
@@ -66,16 +82,16 @@ pub struct Audio {
 }
 
 impl Audio {
-    /// `on_apps` recibe la lista de apps por canal cada vez que cambia.
+    /// `on_event` recibe los avisos del hilo ([`AudioEvent`]).
     pub fn spawn(
         store: Store,
         rules: Rules,
-        on_apps: impl FnMut(AppsByChannel) + Send + 'static,
+        on_event: impl FnMut(AudioEvent) + Send + 'static,
     ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("novadeck-audio".into())
-            .spawn(move || run(&store, rules, &rx, on_apps))?;
+            .spawn(move || run(&store, rules, &rx, on_event))?;
         Ok(Self {
             tx: Some(tx),
             thread: Some(thread),
@@ -111,7 +127,7 @@ fn run(
     store: &Store,
     mut rules: Rules,
     rx: &Receiver<AudioCmd>,
-    mut on_apps: impl FnMut(AppsByChannel),
+    mut on_event: impl FnMut(AudioEvent),
 ) {
     let mut audio = match CoreAudio::new() {
         Ok(a) => a,
@@ -132,14 +148,7 @@ fn run(
     let mut apps = AppsByChannel::default();
     // Hay que recalcular qué apps suenan en cada canal (lista o reglas nuevas).
     let mut regroup = false;
-    // Nombre e icono por ejecutable (en minúsculas); se extraen la primera vez que suena.
-    let mut chips: HashMap<String, AppChip> = HashMap::new();
-    let mut chip_for = |s: &SessionInfo| {
-        chips
-            .entry(s.exe.to_lowercase())
-            .or_insert_with(|| chip(s))
-            .clone()
-    };
+    let mut chips = Chips::default();
 
     loop {
         let wait = next_refresh.saturating_duration_since(Instant::now());
@@ -150,6 +159,13 @@ fn run(
                 if let Some(r) = p.rules {
                     rules = r;
                     regroup = true; // la pantalla lo ve ya, sin esperar al refresco
+                }
+                if p.list_running {
+                    let running = running_apps()
+                        .iter()
+                        .map(|path| chips.get(file_name(path), path))
+                        .collect();
+                    on_event(AudioEvent::Running(running));
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -164,10 +180,12 @@ fn run(
             regroup = true;
         }
         if std::mem::take(&mut regroup) {
-            let now = apps_by_channel(&sessions, &rules, &mut chip_for);
+            let now = apps_by_channel(&sessions, &rules, &mut |s: &SessionInfo| {
+                chips.get(&s.exe, &s.path)
+            });
             if now != apps {
                 apps = now;
-                on_apps(apps.clone());
+                on_event(AudioEvent::Apps(apps.clone()));
             }
         }
         // Hasta recibir la primera mezcla no se toca nada.
@@ -192,13 +210,25 @@ fn run(
     }
 }
 
-/// Ejecutables (sin repetir, por orden alfabético) que suenan en cada canal.
-fn chip(s: &SessionInfo) -> AppChip {
-    let d = app_details(&s.path, ICON_PX);
+/// Nombre e icono por ejecutable (en minúsculas): se extraen la primera vez y se guardan.
+#[derive(Default)]
+struct Chips(HashMap<String, AppChip>);
+
+impl Chips {
+    fn get(&mut self, exe: &str, path: &str) -> AppChip {
+        self.0
+            .entry(exe.to_lowercase())
+            .or_insert_with(|| chip(exe, path))
+            .clone()
+    }
+}
+
+fn chip(exe: &str, path: &str) -> AppChip {
+    let d = app_details(path, ICON_PX);
     AppChip {
-        exe: s.exe.clone(),
+        exe: exe.to_string(),
         name: if d.name.is_empty() {
-            s.exe.clone()
+            exe.trim_end_matches(".exe").to_string()
         } else {
             d.name
         },
@@ -210,6 +240,11 @@ fn chip(s: &SessionInfo) -> AppChip {
             })
         }),
     }
+}
+
+/// `C:\...\Discord.exe` → `Discord.exe`.
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
 /// Apps (una por ejecutable, por orden alfabético de nombre) que suenan en cada canal.
@@ -327,5 +362,16 @@ mod tests {
         let p = drain(AudioCmd::Mix(m1), &rx);
         assert_eq!(p.mix, Some(m2));
         assert_eq!(p.rules, Some(r));
+        assert!(!p.list_running);
+    }
+
+    #[test]
+    fn pedir_las_apps_abiertas_se_junta_con_lo_demas() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(AudioCmd::ListRunning).unwrap();
+        tx.send(AudioCmd::ListRunning).unwrap();
+        let p = drain(AudioCmd::Mix(Mix::default()), &rx);
+        assert!(p.list_running);
+        assert_eq!(p.mix, Some(Mix::default()));
     }
 }

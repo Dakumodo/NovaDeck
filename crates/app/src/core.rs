@@ -266,7 +266,12 @@ impl Core {
             }
             MixCmd::Assign { exe, channel } => self.assign(&exe, channel, &mut out),
             // Abrir la ventana y el diálogo de archivos los atiende la app, no el Core.
-            MixCmd::ChatMix(_) | MixCmd::Mic(_) | MixCmd::OpenMain | MixCmd::PickExe(_) => {}
+            MixCmd::ChatMix(_)
+            | MixCmd::Mic(_)
+            | MixCmd::OpenMain
+            | MixCmd::PickExe(_)
+            | MixCmd::PickedApp { .. }
+            | MixCmd::BrowseExe(_) => {}
         }
         out
     }
@@ -685,6 +690,14 @@ mod tests {
         let a = core.on_exe_picked(r"C:\Apps\Discord\Discord.exe", Channel::Chat);
         assert_eq!(globos(&a), ["App asignada"]);
         assert!(!a.contains(&Action::Save));
+    }
+
+    #[test]
+    fn de_la_lista_de_apps_abiertas_llega_solo_el_exe() {
+        let mut core = Core::new(Config::default(), false);
+        let a = core.on_exe_picked("Spotify.exe", Channel::Media);
+        assert_eq!(globos(&a), ["App asignada"]);
+        assert_eq!(core.config.rules.classify("spotify.exe"), Channel::Media);
     }
 
     #[test]

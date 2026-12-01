@@ -15,7 +15,9 @@ workspace = true
 [dependencies]
 novadeck-mixer.workspace = true
 # Gdi, WindowsAndMessaging y FileSystem: icono y descripción de cada app (appinfo.rs).
+# Dwm (+ WindowsAndMessaging): apps abiertas con ventana, sin las ocultas (running.rs).
 windows = { workspace = true, features = [
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_UI_WindowsAndMessaging",

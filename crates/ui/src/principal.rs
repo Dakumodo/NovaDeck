@@ -1,9 +1,11 @@
-//! Ventana principal: barra lateral común y la sección abierta (Mezcla, Auriculares…).
+//! Ventana principal: barra lateral común y la sección abierta (Mezcla, Ecualizador,
+//! Auriculares…).
 //! Dibuja la barra, atiende sus clics y `Ctrl+Tab`, y pasa el resto a la sección.
 
 #![forbid(unsafe_code)]
 
 use crate::auriculares::Auriculares;
+use crate::ecualizador::Ecualizador;
 use crate::mezcla::{MINIMUM, Mezcla, MixCmd, MixState, PREFERRED, zoom_for};
 use crate::sidebar::{self, NAV_ITEMS, SidebarLayout};
 use crate::theme::BG;
@@ -18,11 +20,12 @@ const SECTION_NAMES: [&str; NAV_ITEMS.len()] = [
     "ajustes",
 ];
 /// Secciones que ya existen; las demás salen atenuadas y no responden.
-const SECTION_ENABLED: [bool; NAV_ITEMS.len()] = [true, false, true, false, false];
+const SECTION_ENABLED: [bool; NAV_ITEMS.len()] = [true, true, true, false, false];
 
 /// La ventana principal.
 pub struct Principal {
     mezcla: Mezcla,
+    ecualizador: Ecualizador,
     auriculares: Auriculares,
     side: SidebarLayout,
     /// Entrada de la barra abierta.
@@ -43,6 +46,7 @@ impl Principal {
             .unwrap_or(0);
         Self {
             mezcla: Mezcla::new(state.clone()),
+            ecualizador: Ecualizador::new(state.clone()),
             auriculares: Auriculares::new(state.clone()),
             side: SidebarLayout::new(PREFERRED.0, PREFERRED.1),
             active,
@@ -61,14 +65,16 @@ impl Principal {
         let side = new != self.state;
         self.state = new.clone();
         let a = self.mezcla.set_state(new.clone());
+        let e = self.ecualizador.set_state(new.clone());
         let b = self.auriculares.set_state(new);
-        side || a || b
+        side || a || e || b
     }
 
     /// Órdenes pendientes: las de la barra y las de las secciones, en orden.
     pub fn take_commands(&mut self) -> Vec<MixCmd> {
         let mut out = std::mem::take(&mut self.cmds);
         out.extend(self.mezcla.take_commands());
+        out.extend(self.ecualizador.take_commands());
         out.extend(self.auriculares.take_commands());
         out
     }
@@ -87,6 +93,7 @@ impl Principal {
     /// La sección abierta como vista.
     fn section(&mut self) -> &mut dyn View {
         match SECTION_NAMES[self.active] {
+            "ecualizador" => &mut self.ecualizador,
             "auriculares" => &mut self.auriculares,
             _ => &mut self.mezcla,
         }
@@ -114,6 +121,7 @@ impl View for Principal {
         let (w, h) = (width.max(MINIMUM.0), height.max(MINIMUM.1));
         self.side = SidebarLayout::new(w, h);
         self.mezcla.resize(width, height);
+        self.ecualizador.resize(width, height);
         self.auriculares.resize(width, height);
     }
 
@@ -216,7 +224,7 @@ mod tests {
     #[test]
     fn las_secciones_que_no_existen_no_responden() {
         let mut p = principal();
-        for i in [1, 3, 4] {
+        for i in [3, 4] {
             clic_en(&mut p, i);
             assert_eq!(p.active, 0);
         }
@@ -276,6 +284,17 @@ mod tests {
         p.take_commands();
         p.mouse_move(led.right(), led.center_y());
         assert!(p.take_commands().is_empty());
+    }
+
+    #[test]
+    fn abrir_ecualizador_y_recordarlo() {
+        let mut p = principal();
+        clic_en(&mut p, 1);
+        assert_eq!(p.active, 1);
+        assert_eq!(p.take_commands(), [MixCmd::ShowSection("ecualizador")]);
+        assert_eq!(Principal::new(conectado(), "ecualizador").active, 1);
+        p.key(Key::NextSection, false);
+        assert_eq!(p.active, 2); // Auriculares
     }
 
     #[test]

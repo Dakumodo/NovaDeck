@@ -108,7 +108,8 @@ estado del aparato.
 
 - **Mezcla**: master (57 escalones), canales con mute, micro, ChatMix (25 posiciones con
   marca de centro), Stream Mix.
-- **Ecualizador**: preset + curva de 10 bandas arrastrable en dB.
+- **Ecualizador** (hecha, 2026-12-01, distribución A): lista de los 19 presets y curva
+  CUSTOM de 10 bandas arrastrable en dB; tocar la curva pasa el DAC a CUSTOM.
 - **Auriculares** (hecha, 2026-12-01, distribución C): ANC/transparencia, sidetone,
   ganancia, Line Out, Bluetooth, wireless, pantalla del DAC (recordada y aplicada al
   conectar), LED, auto-apagado, baterías, firmware.

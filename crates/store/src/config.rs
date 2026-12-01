@@ -9,6 +9,7 @@ use mixer::{Channel, Rules};
 
 use crate::ini::{self, Section};
 use crate::profile::Profile;
+use crate::screen::ScreenSettings;
 
 /// Nombre del perfil que se crea si no hay ninguno.
 pub const DEFAULT_PROFILE: &str = "Predeterminado";
@@ -51,7 +52,14 @@ pub struct Config {
     pub apply_on_connect: bool,
     /// Ya se avisó una vez de que cerrar la ventana deja NovaDeck en la bandeja.
     pub tray_hint_seen: bool,
+    /// Pantalla del DAC: lo último conocido, para aplicarlo al conectar.
+    pub screen: ScreenSettings,
+    /// Sección abierta en la ventana (`mezcla`, `auriculares`…).
+    pub section: String,
 }
+
+/// Sección con la que abre la ventana si no hay otra guardada.
+pub const DEFAULT_SECTION: &str = "mezcla";
 
 impl Default for Config {
     fn default() -> Self {
@@ -61,6 +69,8 @@ impl Default for Config {
             rules: Rules::default(),
             apply_on_connect: true,
             tray_hint_seen: false,
+            screen: ScreenSettings::default(),
+            section: DEFAULT_SECTION.to_string(),
         }
     }
 }
@@ -181,6 +191,8 @@ impl Config {
         let mut rules = Rules::default();
         let mut apply_on_connect = true;
         let mut tray_hint_seen = false;
+        let mut screen = ScreenSettings::default();
+        let mut section_name = DEFAULT_SECTION.to_string();
         for section in &sections {
             match section.name {
                 "general" => {
@@ -195,7 +207,13 @@ impl Config {
                         .get("aviso_bandeja_visto")
                         .and_then(ini::boolean)
                         .unwrap_or(false);
+                    if let Some(name) = section.get("seccion").map(str::trim)
+                        && !name.is_empty()
+                    {
+                        section_name = name.to_lowercase();
+                    }
                 }
+                "pantalla" => screen = ScreenSettings::from_section(section),
                 // `[ignorados]` de versiones anteriores cae en el brazo de abajo y se
                 // descarta (D18).
                 "asignaciones" => read_assignments(section, &mut rules),
@@ -225,6 +243,8 @@ impl Config {
             rules,
             apply_on_connect,
             tray_hint_seen,
+            screen,
+            section: section_name,
         }
     }
 
@@ -239,16 +259,20 @@ impl Config {
              # si: al conectar la base se escribe el perfil en el DAC. no: el perfil adopta el DAC.\n\
              aplicar_perfil_al_conectar = {}\n\
              # si: ya se avisó de que cerrar la ventana deja NovaDeck en la bandeja.\n\
-             aviso_bandeja_visto = {}\n",
+             aviso_bandeja_visto = {}\n\
+             # sección abierta en la ventana\n\
+             seccion = {}\n",
             self.active().name,
             ini::yes_no(self.apply_on_connect),
-            ini::yes_no(self.tray_hint_seen)
+            ini::yes_no(self.tray_hint_seen),
+            self.section
         );
         out.push_str("# exe = game | chat | media | aux. Sin regla: game.\n");
         out.push_str("[asignaciones]\n");
         for (exe, channel) in self.rules.assignments() {
             let _ = writeln!(out, "{exe} = {}", channel_text(channel));
         }
+        self.screen.write_section(&mut out);
         for p in &self.profiles {
             out.push('\n');
             p.write_section(&mut out);
@@ -267,6 +291,9 @@ fn read_assignments(section: &Section<'_>, rules: &mut Rules) {
 
 #[cfg(test)]
 mod tests {
+    use protocol::Setting;
+    use protocol::values::{HomeScreen, ScreenBrightness};
+
     use super::*;
 
     #[test]
@@ -309,6 +336,39 @@ aviso_bandeja_visto = si
             )
             .tray_hint_seen
         );
+    }
+
+    #[test]
+    fn pantalla_ida_y_vuelta_y_desconocidos() {
+        let mut c = Config::default();
+        assert_eq!(c.screen, ScreenSettings::default());
+        assert_eq!(c.section, "mezcla");
+        c.screen.brightness = Some(ScreenBrightness::clamped(7));
+        c.screen.home = Some(HomeScreen::Simple);
+        c.section = "auriculares".into();
+        let leido = Config::parse(&c.to_text());
+        assert_eq!(leido, c);
+        assert_eq!(leido.screen.dim, None);
+        assert_eq!(
+            leido.screen.dac_settings(),
+            [
+                Setting::ScreenBrightness(ScreenBrightness::clamped(7)),
+                Setting::HomeScreen(HomeScreen::Simple)
+            ]
+        );
+    }
+
+    #[test]
+    fn pantalla_invalida_se_lee_como_desconocida() {
+        let c = Config::parse(
+            "[pantalla]
+brillo = 99
+atenuar = x
+inicio = rara
+",
+        );
+        assert_eq!(c.screen, ScreenSettings::default());
+        assert!(c.screen.dac_settings().is_empty());
     }
 
     #[test]

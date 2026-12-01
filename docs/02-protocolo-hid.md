@@ -115,7 +115,10 @@ Eventos adicionales que solo se reciben (COL02): `0xB5` estado BT (`byte[2], byt
 muteado (`byte[2]`). El botón de mute es físico y **rebota**: pueden llegar eventos
 repetidos o de más (visto el 2026-11-30: `0, 0, 1, 0, 1`). Tratar `byte[2]` como el
 estado actual, nunca como un "conmutar". Al recibir `0xC3` (modo wireless) el headset se reconecta: tratar el
-enlace como "reconectando".
+enlace como "reconectando". **Verificado el 2026-12-01 (Jose):** al cambiar el modo
+wireless desde NovaDeck, solo el headset se desconecta y vuelve en ~1 s (evento `0xB7`
+apagado → conectado); la base sigue conectada por USB. Justo tras reconectarse, un
+`VERSION_INFO` aún devuelve `0000.000.000` para headset y Bluetooth.
 
 ## 4. Reglas que el aparato impone (verificadas en hardware)
 

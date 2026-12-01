@@ -217,6 +217,7 @@ impl App {
                         Action::Dac(s) => h.device.write(s),
                         Action::Mix(m) => h.audio.send(AudioCmd::Mix(m)),
                         Action::Rules(r) => h.audio.send(AudioCmd::Rules(r)),
+                        Action::Resync => h.device.resync(),
                         Action::Save => h.saver.save(self.core.config.clone()),
                         Action::Log(_) | Action::Notify { .. } => {}
                     }
@@ -261,8 +262,8 @@ impl App {
             headset: core.dac.map(|d| d.headset),
             profile: p.name.clone(),
             eq_preset: p.eq_preset,
-            device: None,
-            firmware: Default::default(),
+            device: core.dac.map(|d| d.settings),
+            firmware: core.firmware.clone(),
         }
     }
 

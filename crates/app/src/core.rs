@@ -14,9 +14,10 @@
 use device::DeviceEvent;
 use mixer::{Channel, Mix, Rules};
 use protocol::values::{ChatMix, EqPreset, HeadphoneVolume};
-use protocol::{Event, HeadsetStatus, Setting, StateDump};
-use store::{Config, Profile};
-use ui::mezcla::MixCmd;
+use protocol::{Event, HeadsetStatus, Setting, StateDump, SystemDump};
+use store::{Config, Profile, ScreenSettings};
+use ui::device::{device_setting, screen_setting};
+use ui::mezcla::{DeviceSettings, Firmware, MixCmd};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -26,6 +27,8 @@ pub enum Action {
     Mix(Mix),
     /// Asignaciones nuevas para el hilo de audio.
     Rules(Rules),
+    /// Releer el aparato (al encenderse los auriculares).
+    Resync,
     /// Guardar la configuración (con retardo).
     Save,
     Log(String),
@@ -58,6 +61,8 @@ pub struct DacLive {
     pub master: HeadphoneVolume,
     pub mic_muted: bool,
     pub headset: HeadsetStatus,
+    /// Ajustes del aparato (sección Auriculares); la pantalla sale de `config.screen`.
+    pub settings: DeviceSettings,
 }
 
 pub struct Core {
@@ -76,6 +81,8 @@ pub struct Core {
     /// General silenciado desde NovaDeck: el volumen que había, para devolverlo. El DAC
     /// no tiene comando de silencio; se le manda el mínimo.
     master_saved: Option<HeadphoneVolume>,
+    /// Versiones de firmware de la última lectura.
+    pub firmware: Firmware,
     /// Giro de la rueda que empezó en silencio: mientras dure, el DAC sigue mandando su
     /// propia cuenta desde el mínimo y se traduce a "lo guardado + lo subido".
     wheel_rebase: Option<Rebase>,
@@ -114,8 +121,39 @@ impl Core {
             was_connected: false,
             first_run,
             master_saved: None,
+            firmware: Firmware::default(),
             wheel_rebase: None,
         }
+    }
+
+    /// Ajustes del aparato desde los volcados, con la pantalla recordada.
+    fn settings_from(&self, state: &StateDump, system: &SystemDump) -> DeviceSettings {
+        let mut d = DeviceSettings::from_dumps(state, system);
+        let ScreenSettings {
+            brightness,
+            dim,
+            home,
+        } = self.config.screen;
+        d.screen_brightness = brightness;
+        d.screen_dim = dim;
+        d.home_screen = home;
+        d
+    }
+
+    /// Si `s` es de la pantalla del DAC, lo recuerda. Devuelve si cambió lo guardado.
+    fn remember_screen(&mut self, s: Setting) -> bool {
+        if !screen_setting(&s) {
+            return false;
+        }
+        let before = self.config.screen;
+        let screen = &mut self.config.screen;
+        match s {
+            Setting::ScreenBrightness(v) => screen.brightness = Some(v),
+            Setting::ScreenDim(v) => screen.dim = Some(v),
+            Setting::HomeScreen(v) => screen.home = Some(v),
+            _ => {}
+        }
+        self.config.screen != before
     }
 
     pub fn master_muted(&self) -> bool {
@@ -149,7 +187,9 @@ impl Core {
                     master: s.state.headphone_volume,
                     mic_muted: s.system.mic_muted,
                     headset: s.headset,
+                    settings: self.settings_from(&s.state, &s.system),
                 });
+                self.firmware = Firmware::from_version(&s.version);
                 let mut out = vec![Action::Log(format!(
                     "DAC conectado. DSP {} MCU {} | headset {} {}",
                     s.version.dsp().unwrap_or("?"),
@@ -163,6 +203,15 @@ impl Core {
                 } else {
                     self.apply_profile(&s.state, &mut out);
                 }
+                // La pantalla del DAC no se puede leer: lo recordado se aplica siempre
+                // (no es del perfil).
+                out.extend(
+                    self.config
+                        .screen
+                        .dac_settings()
+                        .into_iter()
+                        .map(Action::Dac),
+                );
                 self.check_battery(&s.headset, &mut out);
                 if reconnected {
                     out.push(notify(
@@ -188,8 +237,20 @@ impl Core {
                 }
                 out
             }
-            // La relectura la atiende la tarea siguiente del plan (estado del aparato).
-            DeviceEvent::Resynced(_) => Vec::new(),
+            // Relectura (auriculares encendidos): solo se actualiza lo mostrado.
+            DeviceEvent::Resynced(s) => {
+                let settings = self.settings_from(&s.state, &s.system);
+                if let Some(d) = &mut self.dac {
+                    d.settings = settings;
+                    d.headset = s.headset;
+                    d.mic_muted = s.system.mic_muted;
+                }
+                self.firmware = Firmware::from_version(&s.version);
+                vec![Action::Log(format!(
+                    "DAC releído | headset {}",
+                    s.version.headset().unwrap_or("?")
+                ))]
+            }
             DeviceEvent::BadReport(e) => vec![Action::Log(format!("reporte no válido: {e}"))],
             DeviceEvent::Error(e) => vec![Action::Log(format!("DAC: {e}"))],
         }
@@ -198,7 +259,15 @@ impl Core {
     fn on_event(&mut self, e: Event) -> Vec<Action> {
         let mut out = Vec::new();
         match e {
-            Event::Setting(s) => self.on_setting(s, &mut out),
+            Event::Setting(s) => {
+                if let Some(d) = &mut self.dac {
+                    d.settings.apply(s);
+                }
+                if self.remember_screen(s) {
+                    out.push(Action::Save);
+                }
+                self.on_setting(s, &mut out);
+            }
             Event::Headset(h) => {
                 out.push(Action::Log(format!(
                     "headset {} (batería {} %)",
@@ -211,6 +280,12 @@ impl Core {
                 )));
                 if let Some(d) = &mut self.dac {
                     // Encender o apagar los auriculares es de los avisos que importan.
+                    d.settings.dock_battery = h.dock_battery;
+                    // Al encenderse, releer: lo que no guardó el DAC con ellos apagados y
+                    // sus versiones de firmware.
+                    if h.connected && !d.headset.connected {
+                        out.push(Action::Resync);
+                    }
                     if d.headset.connected != h.connected {
                         // Windows no muestra un globo sin texto.
                         out.push(if h.connected {
@@ -232,7 +307,12 @@ impl Core {
                 }
                 self.check_battery(&h, &mut out);
             }
-            Event::BtStatus(b) => out.push(Action::Log(format!("Bluetooth: {b:?}"))),
+            Event::BtStatus(b) => {
+                if let Some(d) = &mut self.dac {
+                    d.settings.bt_status = b;
+                }
+                out.push(Action::Log(format!("Bluetooth: {b:?}")));
+            }
             Event::MicMuted(m) => {
                 if let Some(d) = &mut self.dac {
                     d.mic_muted = m;
@@ -350,6 +430,21 @@ impl Core {
                 }
             }
             MixCmd::Assign { exe, channel } => self.assign(&exe, channel, &mut out),
+            MixCmd::Device(s) if device_setting(&s) => {
+                if let Some(d) = &mut self.dac {
+                    out.push(Action::Dac(s));
+                    d.settings.apply(s);
+                    if self.remember_screen(s) {
+                        out.push(Action::Save);
+                    }
+                }
+            }
+            MixCmd::ShowSection(name) => {
+                if self.config.section != name {
+                    self.config.section = name.to_string();
+                    out.push(Action::Save);
+                }
+            }
             // Abrir la ventana y el diálogo de archivos los atiende la app, no el Core.
             MixCmd::ChatMix(_)
             | MixCmd::Mic(_)
@@ -357,8 +452,7 @@ impl Core {
             | MixCmd::PickExe(_)
             | MixCmd::PickedApp { .. }
             | MixCmd::BrowseExe(_)
-            | MixCmd::Device(_)
-            | MixCmd::ShowSection(_) => {}
+            | MixCmd::Device(_) => {}
         }
         out
     }
@@ -523,7 +617,10 @@ mod tests {
     use device::Snapshot;
     use mixer::Channel;
     use protocol::consts::PACKET_LEN;
-    use protocol::values::{Battery, EqBandIndex, EqLevel, MicVolume};
+    use protocol::values::{
+        AmbientMode, Battery, EqBandIndex, EqLevel, HomeScreen, MicVolume, ScreenBrightness,
+        Timeout,
+    };
     use protocol::{SystemDump, VersionInfo};
 
     use super::*;
@@ -976,5 +1073,145 @@ mod tests {
         assert!(ruedas(&mut core, &[19]).is_empty());
         assert!(!core.master_muted());
         assert_eq!(core.dac.unwrap().master.get(), 19);
+    }
+
+    // --- Estado del aparato (sección Auriculares) ---
+
+    fn con_base() -> Core {
+        let mut core = Core::new(Config::default(), false);
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+        core
+    }
+
+    fn brillo(v: u8) -> Setting {
+        Setting::ScreenBrightness(ScreenBrightness::clamped(v))
+    }
+
+    #[test]
+    fn al_conectar_se_aplican_los_ajustes_de_pantalla_conocidos() {
+        for aplicar_perfil in [true, false] {
+            let mut config = Config::default();
+            config.apply_on_connect = aplicar_perfil;
+            config.screen.brightness = Some(ScreenBrightness::clamped(7));
+            config.screen.home = Some(HomeScreen::Simple);
+            let mut core = Core::new(config, false);
+            let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+            let w = dac(&a);
+            assert!(w.contains(&brillo(7)), "{aplicar_perfil}");
+            assert!(w.contains(&Setting::HomeScreen(HomeScreen::Simple)));
+            assert!(!w.iter().any(|s| matches!(s, Setting::ScreenDim(_)))); // desconocido
+            let d = core.dac.unwrap().settings;
+            assert_eq!(d.screen_brightness, Some(ScreenBrightness::clamped(7)));
+            assert_eq!(d.ambient, AmbientMode::Off); // del volcado
+        }
+    }
+
+    #[test]
+    fn el_dac_anuncia_un_ajuste_de_pantalla_y_se_guarda() {
+        let mut core = con_base();
+        let dim = Setting::ScreenDim(Timeout::clamped(2));
+        assert_eq!(core.on_device(evento(dim)), [Action::Save]);
+        assert_eq!(core.config.screen.dim, Some(Timeout::clamped(2)));
+        assert_eq!(
+            core.dac.unwrap().settings.screen_dim,
+            Some(Timeout::clamped(2))
+        );
+        assert!(core.on_device(evento(dim)).is_empty()); // sin cambio
+        // Otro ajuste del aparato anunciado: se muestra, no se guarda.
+        assert!(
+            core.on_device(evento(Setting::AmbientMode(AmbientMode::Anc)))
+                .is_empty()
+        );
+        assert_eq!(core.dac.unwrap().settings.ambient, AmbientMode::Anc);
+    }
+
+    #[test]
+    fn cambiar_un_ajuste_del_aparato_lo_escribe_y_lo_muestra() {
+        let mut core = con_base();
+        let anc = Setting::AmbientMode(AmbientMode::Anc);
+        assert_eq!(core.on_ui(MixCmd::Device(anc)), [Action::Dac(anc)]);
+        assert_eq!(core.dac.unwrap().settings.ambient, AmbientMode::Anc);
+        // Uno de pantalla además se guarda.
+        assert_eq!(
+            core.on_ui(MixCmd::Device(brillo(4))),
+            [Action::Dac(brillo(4)), Action::Save]
+        );
+        assert_eq!(
+            core.config.screen.brightness,
+            Some(ScreenBrightness::clamped(4))
+        );
+    }
+
+    #[test]
+    fn solo_se_cambian_los_ajustes_de_la_seccion() {
+        let mut core = con_base();
+        let mic = Setting::MicVolume(MicVolume::clamped(3));
+        assert!(core.on_ui(MixCmd::Device(mic)).is_empty());
+    }
+
+    #[test]
+    fn sin_base_no_se_cambia_nada() {
+        let mut core = Core::new(Config::default(), false);
+        assert!(core.on_ui(MixCmd::Device(brillo(4))).is_empty());
+        assert_eq!(core.config.screen.brightness, None);
+    }
+
+    #[test]
+    fn encender_los_auriculares_pide_releer_una_vez() {
+        let mut core = con_base(); // conectados
+        let h = |connected| {
+            DeviceEvent::Event(Event::Headset(HeadsetStatus {
+                headset_battery: Battery::clamped(6),
+                dock_battery: None,
+                connected,
+            }))
+        };
+        let releer = |a: &[Action]| a.iter().filter(|a| **a == Action::Resync).count();
+        assert_eq!(releer(&core.on_device(h(true))), 0); // on → on
+        assert_eq!(releer(&core.on_device(h(false))), 0);
+        assert_eq!(releer(&core.on_device(h(true))), 1);
+        // Ráfaga: una relectura por encendido.
+        let mut total = 0;
+        for on in [false, true, false, true] {
+            total += releer(&core.on_device(h(on)));
+        }
+        assert_eq!(total, 2);
+    }
+
+    #[test]
+    fn la_relectura_actualiza_sin_reaplicar() {
+        let mut core = con_base();
+        core.on_ui(MixCmd::Device(brillo(4)));
+        let mut s = snapshot(3);
+        s.system.ambient_mode = AmbientMode::Transparency;
+        let mut v = vec![6, 0x10];
+        v.extend(b"0000.003.0820001.029.0270002.002.0010002.001.000");
+        s.version = VersionInfo::parse(&packet(&v)).unwrap();
+        let a = core.on_device(DeviceEvent::Resynced(Box::new(s)));
+        assert!(dac(&a).is_empty());
+        assert!(globos(&a).is_empty());
+        let d = core.dac.unwrap().settings;
+        assert_eq!(d.ambient, AmbientMode::Transparency);
+        assert_eq!(d.screen_brightness, Some(ScreenBrightness::clamped(4))); // se conserva
+        assert_eq!(core.firmware.headset.as_deref(), Some("0002.002.001"));
+    }
+
+    #[test]
+    fn desconectar_deja_el_aparato_sin_estado() {
+        let mut core = con_base();
+        core.on_device(DeviceEvent::Disconnected);
+        assert!(core.dac.is_none());
+        assert!(core.on_ui(MixCmd::Device(brillo(4))).is_empty());
+    }
+
+    #[test]
+    fn cambiar_de_seccion_se_recuerda() {
+        let mut core = Core::new(Config::default(), false);
+        assert_eq!(
+            core.on_ui(MixCmd::ShowSection("auriculares")),
+            [Action::Save]
+        );
+        assert_eq!(core.config.section, "auriculares");
+        assert!(core.on_ui(MixCmd::ShowSection("auriculares")).is_empty());
     }
 }

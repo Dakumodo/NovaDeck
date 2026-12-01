@@ -27,7 +27,20 @@ impl Demo {
                 MixCmd::Mute(c, m) => s.channels[index(c)].muted = m,
                 MixCmd::ChatMix(m) => s.chatmix = m,
                 MixCmd::Mic(v) => s.mic_volume = v,
-                MixCmd::OpenMain => {}
+                MixCmd::Assign { exe, channel } => {
+                    let mut moved = None;
+                    for list in &mut s.apps {
+                        if let Some(k) = list.iter().position(|a| a.exe == exe) {
+                            moved = Some(list.remove(k));
+                        }
+                    }
+                    if let Some(chip) = moved {
+                        let list = &mut s.apps[index(channel)];
+                        list.push(chip);
+                        list.sort_by_key(|a| a.name.to_lowercase());
+                    }
+                }
+                MixCmd::OpenMain | MixCmd::PickExe(_) => {}
             }
         }
         self.screen.set_state(self.state.clone()) || changed

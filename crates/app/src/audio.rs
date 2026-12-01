@@ -30,7 +30,6 @@ pub const REFRESH: Duration = Duration::from_secs(5);
 pub enum AudioCmd {
     Mix(Mix),
     /// Asignaciones nuevas (el usuario movió una app de canal).
-    #[allow(dead_code)] // provisional: la manda el Core desde la tarea 3
     Rules(Rules),
 }
 
@@ -197,6 +196,7 @@ fn run(
 fn chip(s: &SessionInfo) -> AppChip {
     let d = app_details(&s.path, ICON_PX);
     AppChip {
+        exe: s.exe.clone(),
         name: if d.name.is_empty() {
             s.exe.clone()
         } else {

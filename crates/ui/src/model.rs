@@ -30,28 +30,33 @@ pub enum DacLink {
     Connected,
 }
 
-/// Una app en una tira: nombre legible y su icono (si el ejecutable tiene).
+/// Una app en una tira: su ejecutable (lo que identifica la regla), nombre legible y su
+/// icono (si el ejecutable tiene).
 #[derive(Clone, Debug)]
 pub struct AppChip {
+    pub exe: String,
     pub name: String,
     pub icon: Option<Arc<Pixels>>,
 }
 
 impl AppChip {
-    /// Sin icono: se dibuja la inicial.
+    /// Sin icono y con el nombre también como exe (para pruebas): se dibuja la inicial.
     pub fn named(name: impl Into<String>) -> Self {
+        let name = name.into();
         Self {
-            name: name.into(),
+            exe: name.clone(),
+            name,
             icon: None,
         }
     }
 }
 
-/// Iguales si tienen el mismo nombre y el mismo icono (la misma imagen compartida, sin
-/// comparar píxeles).
+/// Iguales si tienen el mismo exe, el mismo nombre y el mismo icono (la misma imagen
+/// compartida, sin comparar píxeles).
 impl PartialEq for AppChip {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        self.exe == other.exe
+            && self.name == other.name
             && match (&self.icon, &other.icon) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -100,7 +105,7 @@ impl Default for MixState {
 }
 
 /// Lo que pidió el usuario.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MixCmd {
     Master(HeadphoneVolume),
     Level(Channel, u8),
@@ -109,6 +114,13 @@ pub enum MixCmd {
     Mic(MicVolume),
     /// Abrir la ventana principal (botón del panel).
     OpenMain,
+    /// Llevar la app `exe` a `channel` (D18).
+    Assign {
+        exe: String,
+        channel: Channel,
+    },
+    /// Elegir un `.exe` con el diálogo de archivos para meterlo en `channel`.
+    PickExe(Channel),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,7 +180,7 @@ pub(crate) fn channel_icon(c: Channel) -> &'static Icon {
     }
 }
 
-pub(crate) fn channel_name(c: Channel) -> &'static str {
+pub fn channel_name(c: Channel) -> &'static str {
     match c {
         Channel::Game => "Game",
         Channel::Chat => "Chat",

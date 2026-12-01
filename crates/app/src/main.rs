@@ -156,6 +156,8 @@ struct App {
     panel: Panel,
     rx: Receiver<AppMsg>,
     apps: AppsByChannel,
+    /// Canal del botón "+" pulsado, mientras el diálogo de archivos está abierto.
+    pick_for: Option<Channel>,
     /// `None` tras el cierre ordenado.
     handles: Option<Handles>,
     shell: Shell,
@@ -169,6 +171,7 @@ impl App {
             panel: Panel::new(MixState::default()),
             rx,
             apps: AppsByChannel::default(),
+            pick_for: None,
             handles: Some(handles),
             shell,
         }
@@ -188,12 +191,29 @@ impl App {
                     match a {
                         Action::Dac(s) => h.device.write(s),
                         Action::Mix(m) => h.audio.send(AudioCmd::Mix(m)),
+                        Action::Rules(r) => h.audio.send(AudioCmd::Rules(r)),
                         Action::Save => h.saver.save(self.core.config.clone()),
                         Action::Log(_) | Action::Notify { .. } => {}
                     }
                 }
             }
         }
+    }
+
+    /// Pasa la app `exe` a la lista de `to` en la copia local (por orden de nombre, como
+    /// la manda el hilo de audio).
+    fn move_chip(&mut self, exe: &str, to: Channel) {
+        let mut moved = None;
+        for list in &mut self.apps {
+            if let Some(k) = list.iter().position(|c| c.exe.eq_ignore_ascii_case(exe)) {
+                moved = Some(list.remove(k));
+            }
+        }
+        let Some(chip) = moved else { return };
+        let i = Channel::ALL.iter().position(|&c| c == to).unwrap_or(0);
+        let list = &mut self.apps[i];
+        list.push(chip);
+        list.sort_by_key(|c| c.name.to_lowercase());
     }
 
     /// Lo que muestran las vistas, sacado del Core.
@@ -249,9 +269,20 @@ impl App {
             return changed;
         }
         for cmd in cmds {
-            if cmd == MixCmd::OpenMain {
-                self.shell.show_main();
-                continue;
+            match &cmd {
+                MixCmd::OpenMain => {
+                    self.shell.show_main();
+                    continue;
+                }
+                MixCmd::PickExe(c) => {
+                    self.pick_for = Some(*c);
+                    log::info("elegir exe: diálogo pendiente (tarea 6)");
+                    continue;
+                }
+                // La copia de apps cambia ya: el hilo de audio tarda en confirmarlo y
+                // el siguiente `refresh` no debe devolverla a su tira anterior.
+                MixCmd::Assign { exe, channel } => self.move_chip(exe, *channel),
+                _ => {}
             }
             let actions = self.core.on_ui(cmd);
             self.execute(actions);

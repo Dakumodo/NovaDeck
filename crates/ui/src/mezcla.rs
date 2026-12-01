@@ -15,8 +15,7 @@ use mixer::Channel;
 use crate::geom::Rect;
 use crate::icon::{self, Icon};
 use crate::model::{
-    Control, MASTER_STEPS, METER_SEGMENTS, Model, channel_color, channel_icon, channel_name,
-    meter_lit,
+    Control, MASTER_STEPS, METER_SEGMENTS, Model, channel_color, channel_icon, meter_lit,
 };
 use crate::theme::{
     ACCENT, AUX, BG, BORDER, CHAT, Color, DETENT, DIM, GAME, GRIP, MUTED, RAISED, SIDEBAR, SURFACE,
@@ -25,7 +24,7 @@ use crate::theme::{
 use crate::widgets::{CROSSFADER_MAX, crossfader_pos_at, crossfader_x, fader_level_at};
 use crate::{Align, Canvas, Font, Key, View};
 
-pub use crate::model::{AppChip, DacLink, MixCmd, MixState};
+pub use crate::model::{AppChip, DacLink, MixCmd, MixState, channel_name};
 
 /// Orden de Tab: general, cada canal (fader y silencio), ChatMix, micro.
 const ORDER: [Control; 11] = [

@@ -7,15 +7,16 @@
 //!   y EQ se guardan en el perfil activo. El master no se guarda nunca.
 //! - Batería baja: un aviso por descarga, solo con el headset conectado.
 //! - Órdenes de la pantalla ([`MixCmd`]): sliders y silencios mueven la mezcla y se
-//!   guardan; general, ChatMix y micro se escriben en el DAC (solo con la base).
+//!   guardan; general, ChatMix y micro se escriben en el DAC (solo con la base); mover
+//!   una app de canal cambia las reglas, que van al hilo de audio y se guardan.
 //! - Guarda lo que hay que mostrar del aparato ([`Link`], [`DacLive`]).
 
 use device::DeviceEvent;
-use mixer::Mix;
+use mixer::{Channel, Mix, Rules};
 use protocol::values::{ChatMix, EqPreset, HeadphoneVolume};
 use protocol::{Event, HeadsetStatus, Setting, StateDump};
 use store::{Config, Profile};
-use ui::mezcla::MixCmd;
+use ui::mezcla::{MixCmd, channel_name};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -23,6 +24,8 @@ pub enum Action {
     Dac(Setting),
     /// Nueva mezcla para las apps.
     Mix(Mix),
+    /// Asignaciones nuevas para el hilo de audio.
+    Rules(Rules),
     /// Guardar la configuración (con retardo).
     Save,
     Log(String),
@@ -261,9 +264,41 @@ impl Core {
                     out.extend([Action::Dac(Setting::MicVolume(v)), Action::Save]);
                 }
             }
-            // Abrir la ventana lo atiende la app, no el Core.
-            MixCmd::ChatMix(_) | MixCmd::Mic(_) | MixCmd::OpenMain => {}
+            MixCmd::Assign { exe, channel } => self.assign(&exe, channel, &mut out),
+            // Abrir la ventana y el diálogo de archivos los atiende la app, no el Core.
+            MixCmd::ChatMix(_) | MixCmd::Mic(_) | MixCmd::OpenMain | MixCmd::PickExe(_) => {}
         }
+        out
+    }
+
+    /// Lleva `exe` a `channel` si no estaba ya: reglas al hilo de audio y guardar.
+    fn assign(&mut self, exe: &str, channel: Channel, out: &mut Vec<Action>) {
+        if self.config.rules.classify(exe) == channel {
+            return;
+        }
+        self.config.rules.assign(exe, channel);
+        out.extend([Action::Rules(self.config.rules.clone()), Action::Save]);
+    }
+
+    /// El usuario eligió `path` en el diálogo del botón "+" de `channel`. Solo vale un
+    /// `.exe`; se confirma siempre con un globo (si no suena no hay otra señal).
+    #[cfg_attr(not(test), allow(dead_code))] // provisional: lo llama la app en la tarea 6
+    pub fn on_exe_picked(&mut self, path: &str, channel: Channel) -> Vec<Action> {
+        let exe = path.rsplit(['\\', '/']).next().unwrap_or_default().trim();
+        let is_exe = exe.len() > 4
+            && exe
+                .get(exe.len() - 4..)
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(".exe"));
+        if !is_exe {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        self.assign(exe, channel, &mut out);
+        out.push(notify(
+            "App asignada",
+            &format!("{exe} → {}", channel_name(channel)),
+            false,
+        ));
         out
     }
 
@@ -622,5 +657,45 @@ mod tests {
         assert_eq!(avisos(core.on_device(h(1, true))), 0);
         assert_eq!(avisos(core.on_device(h(8, true))), 0); // cargado: se rearma
         assert_eq!(avisos(core.on_device(h(1, true))), 1);
+    }
+
+    #[test]
+    fn asignar_guarda_y_manda_reglas() {
+        let mut core = Core::new(Config::default(), false);
+        let cmd = MixCmd::Assign {
+            exe: "Discord.exe".into(),
+            channel: Channel::Chat,
+        };
+        let a = core.on_ui(cmd.clone());
+        assert_eq!(a, [Action::Rules(core.config.rules.clone()), Action::Save]);
+        assert_eq!(core.config.rules.classify("discord.exe"), Channel::Chat);
+        assert!(core.on_ui(cmd).is_empty()); // ya estaba
+    }
+
+    #[test]
+    fn exe_elegido_asigna_y_avisa() {
+        let mut core = Core::new(Config::default(), false);
+        let a = core.on_exe_picked(r"C:\Apps\Discord\Discord.exe", Channel::Chat);
+        assert!(a.contains(&Action::Save));
+        assert!(a.contains(&Action::Notify {
+            title: "App asignada".into(),
+            text: "Discord.exe → Chat".into(),
+            warning: false,
+        }));
+        // Repetir: no cambia nada, pero confirma igual.
+        let a = core.on_exe_picked(r"C:\Apps\Discord\Discord.exe", Channel::Chat);
+        assert_eq!(globos(&a), ["App asignada"]);
+        assert!(!a.contains(&Action::Save));
+    }
+
+    #[test]
+    fn lo_que_no_es_exe_no_se_asigna() {
+        let mut core = Core::new(Config::default(), false);
+        assert!(
+            core.on_exe_picked(r"C:\notas.txt", Channel::Media)
+                .is_empty()
+        );
+        assert!(core.on_exe_picked("", Channel::Media).is_empty());
+        assert!(core.config.rules.assignments().is_empty());
     }
 }

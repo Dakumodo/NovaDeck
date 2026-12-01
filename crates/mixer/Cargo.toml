@@ -12,4 +12,4 @@ name = "mixer"
 [lints]
 workspace = true
 
-# Sin [dependencies]: a propósito (CLAUDE.md, decisión D4).
+# Sin [dependencies]: a propósito (decisión D4, doc 01).

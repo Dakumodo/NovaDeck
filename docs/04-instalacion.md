@@ -100,17 +100,7 @@ cargo run
 Si se abre una ventana con "Funciona", el entorno está listo. La primera compilación de
 Slint tarda varios minutos; las siguientes son incrementales.
 
-## 6. Claude Code
-
-Ya lo usas. Para este proyecto: abre la terminal **en la carpeta `NovaDeck`** y lanza
-`claude`. Leerá `CLAUDE.md` automáticamente y desde ahí los documentos de `docs/`.
-
-> Recordatorio de la versión Python: Claude Code no podía hacer `git push` porque el
-> login de Git Credential Manager necesita navegador. Mismo flujo: Claude hace commit y tú
-> haces `git push` en tu propia terminal. Para el repo nuevo puedes instalar
-> `gh` (`winget install GitHub.cli`) y hacer `gh auth login` una vez.
-
-## 7. Usar NovaDeck
+## 6. Usar NovaDeck
 
 - Compilar: `cargo build --release -p novadeck-app` → `target\release\novadeck.exe`.
 - En release no abre consola. El log va a `%APPDATA%\NovaDeck\novadeck.log` (al pasar de

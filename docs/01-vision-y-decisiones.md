@@ -60,12 +60,12 @@ Jose); instalador MSI, auto-actualización y firma de código en la primera vers
 | D10 | **Repo nuevo** en GitHub (decidido por Jose, 2026-11-30) | Es una rehechura: historial limpio. El README enlaza al proyecto Python como origen del protocolo. | Rama en `Nova_pro_reloaded` |
 | D11 | **Perfiles nuevos desde cero**, sin importar los de Python (Jose) | Formato libre para la app nueva | Importador |
 | D12 | **Esta es la versión definitiva**; la app Python se retira (Jose) | — | Mantener las dos |
-| D13 | **Sin CI** (Jose, 2026-11-30): `fmt`, `clippy` y tests se pasan en local antes de cada commit (CLAUDE.md) | Proyecto de una persona y una máquina; menos infraestructura que mantener | GitHub Actions en `windows-latest` |
+| D13 | **Sin CI** (Jose, 2026-11-30): `fmt`, `clippy` y tests se pasan en local antes de cada commit | Proyecto de una persona y una máquina; menos infraestructura que mantener | GitHub Actions en `windows-latest` |
 | D14 | **La app no procesa audio; volúmenes lineales y sin rampas** (Jose, 2026-11-30). El audio llega al DAC tal cual y la ecualización la hace el DAC. La app solo fija el volumen de cada sesión de Windows: `canal/100 × lado del ChatMix/100`, lineal como el mezclador de volumen de Windows, aplicado de golpe | Que Windows y el DAC decidan; la app no añade capas propias | Curva de sonoridad `(v/100)^1.661` y rampas anti-chasquidos de la versión Python (doc 03 §2–3). Riesgo aceptado: posibles clics en cambios grandes y slider que se nota poco en la mitad alta |
 | D15 | **Avisos con el globo de la bandeja** (`Shell_NotifyIcon` + `NIF_INFO`) (Jose, 2026-11-30; cierra A6) | Nativo, sin WinRT ni registrar un AppUserModelID; Windows 10/11 lo muestra como notificación | Toast WinRT con botones |
 | D16 | **Interfaz adaptable; en grande, crece en proporción** (Jose, 2026-11-30): la ventana abre en el monitor del cursor con su escala, ajustada al área de trabajo y con tamaño mínimo; al redimensionar, los controles se recolocan y alargan y el texto mantiene la escala de Windows. En ventanas estrechas la barra lateral queda solo con iconos y, si aún falta, las tiras se estrechan. En ventanas más grandes que el diseño (1040×646 DIPs) toda la interfaz crece en proporción, como un DPI extra (texto nítido), a escalones de 12,5 %, hasta ocupar ~80 % de la ventana y como mucho ×1,75, para verse igual en 1080p, 1440p o 4K; lo que sobra por la forma de la pantalla se centra (tiras con ancho máximo y alto proporcional). Cambia el "sin zoom" inicial a petición de Jose (2026-11-30) | Funciona igual en 1440p al 150 %, 1080p al 100 % o un portátil al 125 %, y todo queda visible siempre | Zoom de toda la interfaz; scroll horizontal; ancho mínimo grande |
 | D17 | **ChatMix en pantalla: Game a la izquierda, Chat a la derecha** (Jose, 2026-11-30) | Coincide con cómo Jose gira la rueda del DAC | Chat a la izquierda (prototipo de la etapa 0) |
-| D18 | **Las apps se asignan desde Mezcla y solo existen los 4 canales** (Jose, 2026-12-01): arrastrar la miniatura entre tiras, o marcarla y moverla con ←/→; botón "+" por tira para meter un `.exe` que no suena. Sin regla → Game. Desaparecen "sin asignar", "ignorados" y la sección Apps. Diseño: `docs/superpowers/specs/2026-12-01-asignar-apps-design.md` | Es lo que Jose hace en el día a día: ver la app que suena y llevarla a su canal | Sección Apps con tablero de todas las apps conocidas; lista de reglas en Ajustes; menú contextual |
+| D18 | **Las apps se asignan desde Mezcla y solo existen los 4 canales** (Jose, 2026-12-01): arrastrar la miniatura entre tiras, o marcarla y moverla con ←/→; botón "+" por tira para meter un `.exe` que no suena. Sin regla → Game. Desaparecen "sin asignar", "ignorados" y la sección Apps | Es lo que Jose hace en el día a día: ver la app que suena y llevarla a su canal | Sección Apps con tablero de todas las apps conocidas; lista de reglas en Ajustes; menú contextual |
 | D19 | **Silencio del general** (Jose, 2026-12-01): el DAC no tiene comando; NovaDeck manda el mínimo (raw 56, 0 %) y guarda el volumen. Quitar el silencio lo devuelve; la rueda en silencio vuelve a lo guardado + lo subido (el DAC sigue mandando su cuenta desde el mínimo durante el giro y se traduce); al salir se devuelve. En Mezcla y en el panel | Es lo que Jose espera de un botón de silencio | Solo bajar a mano; usar el mute del micro |
 | D20 | **Avisos solo críticos** (Jose, 2026-12-01): base desconectada/reconectada, auriculares conectados/desconectados, batería baja y, una sola vez en total, "sigue en la bandeja". Nada de confirmaciones (p. ej. asignar una app). Tampoco textos de ayuda en la interfaz | Jose ya conoce la app; los avisos de más molestan | Confirmar cada acción con un globo |
 | D21 | **Nombre: NovaDeck** para la app, el exe (`novadeck.exe`) y el repo de GitHub (`Dakumodo/NovaDeck`) (Jose, 2026-12-01; cierra A5) | Es el nombre con el que ya se construyó todo | Un nombre más parecido a Nova Pro Reloaded |
@@ -82,7 +82,7 @@ La app nueva **no** comprueba si `nova_control.exe` está corriendo: las dos nun
 conviven (Jose, 2026-11-30). La regla de un solo controlador (doc 02 §5.5) sigue siendo un
 hecho del aparato: no abrir otra herramienta contra el DAC con NovaDeck abierto.
 
-## 5. Decisiones abiertas (para decidir con Claude Code o conmigo)
+## 5. Decisiones abiertas
 
 | # | Pregunta | Mi recomendación |
 |---|---|---|
@@ -111,8 +111,7 @@ estado del aparato.
 - **Ecualizador**: preset + curva de 10 bandas arrastrable en dB.
 - **Auriculares** (hecha, 2026-12-01, distribución C): ANC/transparencia, sidetone,
   ganancia, Line Out, Bluetooth, wireless, pantalla del DAC (recordada y aplicada al
-  conectar), LED, auto-apagado, baterías, firmware. Diseño:
-  `docs/superpowers/specs/2026-12-01-seccion-auriculares-design.md`.
+  conectar), LED, auto-apagado, baterías, firmware.
 - ~~**Apps**~~: descartada por D18; las apps se asignan desde Mezcla.
 - **Perfiles**: crear, duplicar, renombrar, borrar.
 - **Ajustes**: iniciar con Windows, aplicar perfil al arrancar, logs, diagnóstico.

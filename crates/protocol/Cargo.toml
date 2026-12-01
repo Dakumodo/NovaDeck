@@ -12,4 +12,4 @@ name = "protocol"
 [lints]
 workspace = true
 
-# Sin [dependencies] ni [dev-dependencies]: a propósito (CLAUDE.md, decisión D4).
+# Sin [dependencies] ni [dev-dependencies]: a propósito (decisión D4, doc 01).

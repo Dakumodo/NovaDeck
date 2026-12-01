@@ -1,7 +1,7 @@
 //! Aplicar la mezcla a las sesiones y no dejar el sistema tocado (doc 03 §4).
 //!
 //! - Antes de tocar una sesión por primera vez se guarda su volumen original.
-//! - Si una sesión pasa a "sin asignar" o a ignorados, se le devuelve el original.
+//! - Toda sesión está en un canal (D18): no hay que devolver originales a mitad de sesión.
 //! - [`Applier::restore_all`] devuelve todos los originales (al salir).
 //!
 //! Persistir los originales en disco (marca "sucio" para restaurar tras un cierre
@@ -22,8 +22,6 @@ const EPSILON: f32 = 1e-4;
 pub struct ApplyReport {
     /// Sesiones a las que se les cambió el volumen.
     pub changed: usize,
-    /// Sesiones a las que se les devolvió su volumen original.
-    pub restored: usize,
     /// Escrituras que fallaron (p. ej. la app se cerró justo entonces). No paran la pasada.
     pub failed: usize,
 }
@@ -61,9 +59,9 @@ impl Applier {
         Ok(self.apply_to(&mut sessions, audio, rules, mix))
     }
 
-    /// Fija el volumen de cada sesión de `sessions` según su canal y devuelve el original
-    /// a las que ya no tienen canal. Actualiza `sessions[i].volume` con lo escrito, así la
-    /// lista se puede reutilizar sin volver a enumerar (útil con el ChatMix a ~31 eventos/s).
+    /// Fija el volumen de cada sesión de `sessions` según su canal. Actualiza
+    /// `sessions[i].volume` con lo escrito, así la lista se puede reutilizar sin volver a
+    /// enumerar (útil con el ChatMix a ~31 eventos/s).
     /// Una escritura fallida se cuenta y se sigue con las demás.
     pub fn apply_to(
         &mut self,
@@ -79,27 +77,15 @@ impl Applier {
             .retain(|key, _| sessions.iter().any(|s| &s.key == key));
 
         for s in sessions.iter_mut() {
-            let target = match rules.classify(&s.exe).channel() {
-                Some(channel) => {
-                    self.originals.entry(s.key.clone()).or_insert(Original {
-                        exe: s.exe.clone(),
-                        volume: s.volume,
-                    });
-                    let target = mix.volume(channel);
-                    if (s.volume - target).abs() <= EPSILON {
-                        continue;
-                    }
-                    report.changed += 1;
-                    target
-                }
-                None => match self.originals.remove(&s.key) {
-                    Some(original) => {
-                        report.restored += 1;
-                        original.volume
-                    }
-                    None => continue,
-                },
-            };
+            self.originals.entry(s.key.clone()).or_insert(Original {
+                exe: s.exe.clone(),
+                volume: s.volume,
+            });
+            let target = mix.volume(rules.classify(&s.exe));
+            if (s.volume - target).abs() <= EPSILON {
+                continue;
+            }
+            report.changed += 1;
             match audio.set_volume(&s.key, target) {
                 Ok(()) => s.volume = target,
                 Err(_) => report.failed += 1,
@@ -200,14 +186,13 @@ mod tests {
 
     fn reglas() -> Rules {
         let mut r = Rules::default(); // sin regla → Game
-        r.assign("discord.exe", Some(Channel::Chat));
-        r.assign("spotify.exe", Some(Channel::Media));
-        r.ignore("obs64.exe");
+        r.assign("discord.exe", Channel::Chat);
+        r.assign("spotify.exe", Channel::Media);
         r
     }
 
     #[test]
-    fn aplica_por_canal_y_no_toca_ignorados() {
+    fn aplica_por_canal() {
         let mut audio = Falso::con(&[
             ("a", "game.exe", 1.0),
             ("b", "Discord.exe", 1.0),
@@ -224,15 +209,14 @@ mod tests {
         assert_eq!(
             r,
             ApplyReport {
-                changed: 2,
-                restored: 0,
+                changed: 3,
                 failed: 0,
             }
         );
         assert_eq!(audio.volumen("a"), 0.5);
         assert_eq!(audio.volumen("b"), 1.0);
         assert_eq!(audio.volumen("c"), 0.25);
-        assert_eq!(audio.volumen("d"), 0.7);
+        assert_eq!(audio.volumen("d"), 0.5); // sin regla: Game
     }
 
     #[test]
@@ -255,36 +239,6 @@ mod tests {
         ap.apply(&mut audio, &reglas(), &Mix::default()).unwrap();
         ap.apply(&mut audio, &reglas(), &Mix::default()).unwrap();
         assert_eq!(audio.escrituras, 0);
-    }
-
-    #[test]
-    fn pasar_a_sin_asignar_devuelve_el_original() {
-        let mut audio = Falso::con(&[("a", "game.exe", 0.9)]);
-        let mut ap = Applier::new();
-        let mut mix = Mix::default();
-        mix.game.muted = true;
-        let mut r = reglas();
-        ap.apply(&mut audio, &r, &mix).unwrap();
-        assert_eq!(audio.volumen("a"), 0.0);
-
-        r.assign("game.exe", None);
-        let rep = ap.apply(&mut audio, &r, &mix).unwrap();
-        assert_eq!(rep.restored, 1);
-        assert_eq!(audio.volumen("a"), 0.9);
-        assert!(ap.originals().is_empty());
-    }
-
-    #[test]
-    fn pasar_a_ignorados_devuelve_el_original() {
-        let mut audio = Falso::con(&[("a", "game.exe", 0.9)]);
-        let mut ap = Applier::new();
-        let mut mix = Mix::default();
-        mix.game.level = 10;
-        let mut r = Rules::default();
-        ap.apply(&mut audio, &r, &mix).unwrap();
-        r.ignore("GAME.EXE");
-        ap.apply(&mut audio, &r, &mix).unwrap();
-        assert_eq!(audio.volumen("a"), 0.9);
     }
 
     #[test]

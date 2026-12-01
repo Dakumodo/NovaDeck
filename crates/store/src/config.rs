@@ -1,4 +1,4 @@
-//! Configuración completa: perfiles, perfil activo, asignaciones e ignorados.
+//! Configuración completa: perfiles, perfil activo, asignaciones.
 //!
 //! Siempre hay al menos un perfil y el activo existe (invariante de [`Config`]).
 
@@ -44,7 +44,7 @@ impl std::error::Error for ProfileError {}
 pub struct Config {
     profiles: Vec<Profile>,
     active: usize,
-    /// Asignaciones e ignorados, globales. Sin regla, la app va a Game.
+    /// Asignaciones, globales. Sin regla, la app va a Game.
     pub rules: Rules,
     /// Al conectar la base, escribir el perfil activo en el DAC. Si no, el perfil adopta
     /// lo que tenga el DAC.
@@ -62,24 +62,24 @@ impl Default for Config {
     }
 }
 
-fn channel_from(s: &str) -> Option<Option<Channel>> {
+/// Canal escrito en el INI. Lo que no es un canal (p. ej. "sin asignar", que ya no
+/// existe, D18) da `None` y la regla se descarta: esa app queda en Game.
+fn channel_from(s: &str) -> Option<Channel> {
     match s.trim().to_lowercase().as_str() {
-        "game" => Some(Some(Channel::Game)),
-        "chat" => Some(Some(Channel::Chat)),
-        "media" => Some(Some(Channel::Media)),
-        "aux" => Some(Some(Channel::Aux)),
-        "sin asignar" => Some(None),
+        "game" => Some(Channel::Game),
+        "chat" => Some(Channel::Chat),
+        "media" => Some(Channel::Media),
+        "aux" => Some(Channel::Aux),
         _ => None,
     }
 }
 
-fn channel_text(c: Option<Channel>) -> &'static str {
+fn channel_text(c: Channel) -> &'static str {
     match c {
-        Some(Channel::Game) => "game",
-        Some(Channel::Chat) => "chat",
-        Some(Channel::Media) => "media",
-        Some(Channel::Aux) => "aux",
-        None => "sin asignar",
+        Channel::Game => "game",
+        Channel::Chat => "chat",
+        Channel::Media => "media",
+        Channel::Aux => "aux",
     }
 }
 
@@ -188,12 +188,9 @@ impl Config {
                         apply_on_connect = b;
                     }
                 }
+                // `[ignorados]` de versiones anteriores cae en el brazo de abajo y se
+                // descarta (D18).
                 "asignaciones" => read_assignments(section, &mut rules),
-                "ignorados" => {
-                    for exe in &section.lines {
-                        rules.ignore(exe);
-                    }
-                }
                 name => {
                     let Some(profile_name) = name.strip_prefix(PROFILE_PREFIX) else {
                         continue;
@@ -235,14 +232,10 @@ impl Config {
             self.active().name,
             ini::yes_no(self.apply_on_connect)
         );
-        out.push_str("# exe = game | chat | media | aux | sin asignar. Sin regla: game.\n");
+        out.push_str("# exe = game | chat | media | aux. Sin regla: game.\n");
         out.push_str("[asignaciones]\n");
         for (exe, channel) in self.rules.assignments() {
             let _ = writeln!(out, "{exe} = {}", channel_text(channel));
-        }
-        out.push_str("\n# Apps que NovaDeck no toca nunca, una por línea.\n[ignorados]\n");
-        for exe in self.rules.ignored() {
-            let _ = writeln!(out, "{exe}");
         }
         for p in &self.profiles {
             out.push('\n');
@@ -263,14 +256,12 @@ fn read_assignments(section: &Section<'_>, rules: &mut Rules) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mixer::Classification;
 
     #[test]
     fn por_defecto_un_perfil_activo() {
         let c = Config::default();
         assert_eq!(c.profiles().len(), 1);
         assert_eq!(c.active().name, DEFAULT_PROFILE);
-        assert_eq!(c.rules.default_channel(), Some(Channel::Game));
     }
 
     #[test]
@@ -279,9 +270,8 @@ mod tests {
         c.add(Profile::new("Juego")).unwrap();
         c.active_mut().channel_mut(Channel::Aux).level = 12;
         c.set_active("Juego").unwrap();
-        c.rules.assign("Discord.exe", Some(Channel::Chat));
-        c.rules.assign("raro=nombre.exe", None);
-        c.rules.ignore("obs64.exe");
+        c.rules.assign("Discord.exe", Channel::Chat);
+        c.rules.assign("raro=nombre.exe", Channel::Aux);
         c.apply_on_connect = false;
         let text = c.to_text();
         assert_eq!(Config::parse(&text), c);
@@ -305,18 +295,23 @@ mod tests {
     }
 
     #[test]
-    fn asignaciones_invalidas_se_ignoran() {
-        let c =
-            Config::parse("[asignaciones]\na.exe = chat\nb.exe = altavoz\nc.exe = Sin Asignar\n");
-        assert_eq!(
-            c.rules.classify("a.exe"),
-            Classification::Channel(Channel::Chat)
+    fn ini_viejo_con_ignorados_y_sin_asignar_queda_en_game() {
+        let c = Config::parse(
+            "[asignaciones]
+a.exe = chat
+b.exe = altavoz
+c.exe = Sin Asignar
+d.exe = game
+             [ignorados]
+obs64.exe
+",
         );
-        assert_eq!(
-            c.rules.classify("b.exe"),
-            Classification::Channel(Channel::Game)
-        );
-        assert_eq!(c.rules.classify("c.exe"), Classification::Unassigned);
+        assert_eq!(c.rules.classify("a.exe"), Channel::Chat);
+        for exe in ["b.exe", "c.exe", "d.exe", "obs64.exe"] {
+            assert_eq!(c.rules.classify(exe), Channel::Game);
+        }
+        assert_eq!(c.rules.assignments(), [("a.exe", Channel::Chat)]);
+        assert!(!c.to_text().contains("[ignorados]"));
     }
 
     #[test]

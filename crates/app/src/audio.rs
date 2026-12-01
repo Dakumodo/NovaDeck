@@ -146,10 +146,10 @@ fn run(
         let Some(m) = mix else { continue };
         let r = applier.apply_to(&mut sessions, &mut audio, &rules, &m);
         // Los cambios normales no se anotan (con la rueda llegan decenas por segundo).
-        if r.restored + r.failed > 0 {
+        if r.failed > 0 {
             log::info(format!(
-                "audio: {} cambiadas, {} restauradas, {} fallidas",
-                r.changed, r.restored, r.failed
+                "audio: {} cambiadas, {} fallidas",
+                r.changed, r.failed
             ));
         }
         sync_dirty(store, &applier, &mut saved);
@@ -192,11 +192,10 @@ fn apps_by_channel(
 ) -> AppsByChannel {
     let mut exes: [Vec<&SessionInfo>; 4] = Default::default();
     for s in sessions.iter().filter(|s| !s.exe.is_empty()) {
-        if let Some(c) = rules.classify(&s.exe).channel() {
-            let i = Channel::ALL.iter().position(|&x| x == c).unwrap_or(0);
-            if !exes[i].iter().any(|e| e.exe.eq_ignore_ascii_case(&s.exe)) {
-                exes[i].push(s);
-            }
+        let c = rules.classify(&s.exe);
+        let i = Channel::ALL.iter().position(|&x| x == c).unwrap_or(0);
+        if !exes[i].iter().any(|e| e.exe.eq_ignore_ascii_case(&s.exe)) {
+            exes[i].push(s);
         }
     }
     exes.map(|list| {
@@ -262,8 +261,7 @@ mod tests {
     #[test]
     fn apps_agrupadas_por_canal_sin_repetir() {
         let mut rules = Rules::default(); // sin regla: Game
-        rules.assign("Discord.exe", Some(Channel::Chat));
-        rules.ignore("System.exe");
+        rules.assign("Discord.exe", Channel::Chat);
         let sessions = [
             session("steam.exe"),
             session("Discord.exe"),
@@ -279,9 +277,9 @@ mod tests {
         };
         let apps = apps_by_channel(&sessions, &rules, &mut chip_for);
         let names = |i: usize| apps[i].iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
-        assert_eq!(names(0), ["chrome", "steam"]);
+        assert_eq!(names(0), ["chrome", "steam", "System"]); // sin regla: Game
         assert_eq!(names(1), ["Discord"]);
         assert!(apps[2].is_empty() && apps[3].is_empty());
-        assert_eq!(extraidas, 3); // chrome una sola vez aunque tenga dos sesiones
+        assert_eq!(extraidas, 4); // chrome una sola vez aunque tenga dos sesiones
     }
 }

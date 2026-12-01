@@ -6,7 +6,7 @@
 //!
 //! - [`Profile`]: sliders de apps, micro, Stream Mix, preset de EQ y curva personalizada.
 //!   No guarda el ChatMix ni el master de auriculares: su fuente de verdad es el DAC.
-//! - [`Config`]: perfiles + perfil activo + asignaciones e ignorados (globales).
+//! - [`Config`]: perfiles + perfil activo + asignaciones (globales).
 //! - [`Store`]: lectura y escritura de archivos, incluidos los volúmenes originales de
 //!   las apps (marca "sucio" para restaurar tras un cierre inesperado, doc 03 §4).
 //!

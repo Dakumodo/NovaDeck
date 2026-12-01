@@ -12,5 +12,5 @@
 pub mod classify;
 mod mix;
 
-pub use classify::{Channel, Classification, Rules};
+pub use classify::{Channel, Rules};
 pub use mix::{ChannelLevel, Mix};

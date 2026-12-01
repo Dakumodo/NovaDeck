@@ -1,0 +1,244 @@
+//! Ventana principal: barra lateral común y la sección abierta (Mezcla, Auriculares…).
+//! Dibuja la barra, atiende sus clics y `Ctrl+Tab`, y pasa el resto a la sección.
+
+#![forbid(unsafe_code)]
+
+use crate::mezcla::{MINIMUM, Mezcla, MixCmd, MixState, PREFERRED, zoom_for};
+use crate::sidebar::{self, NAV_ITEMS, SidebarLayout};
+use crate::theme::BG;
+use crate::{Canvas, Key, View};
+
+/// Nombre de cada entrada de la barra (lo que se guarda en el INI).
+const SECTION_NAMES: [&str; NAV_ITEMS.len()] = [
+    "mezcla",
+    "ecualizador",
+    "auriculares",
+    "perfiles",
+    "ajustes",
+];
+/// Secciones que ya existen; las demás salen atenuadas y no responden.
+const SECTION_ENABLED: [bool; NAV_ITEMS.len()] = [true, false, false, false, false];
+
+/// La ventana principal.
+pub struct Principal {
+    mezcla: Mezcla,
+    side: SidebarLayout,
+    /// Entrada de la barra abierta.
+    active: usize,
+    hover: Option<usize>,
+    /// Copia del estado para la tarjeta del aparato.
+    state: MixState,
+    cmds: Vec<MixCmd>,
+}
+
+impl Principal {
+    /// `section`: la guardada en el INI; si no existe o no está construida, Mezcla.
+    pub fn new(state: MixState, section: &str) -> Self {
+        let active = SECTION_NAMES
+            .iter()
+            .position(|&n| n == section)
+            .filter(|&i| SECTION_ENABLED[i])
+            .unwrap_or(0);
+        Self {
+            mezcla: Mezcla::new(state.clone()),
+            side: SidebarLayout::new(PREFERRED.0, PREFERRED.1),
+            active,
+            hover: None,
+            state,
+            cmds: Vec::new(),
+        }
+    }
+
+    pub fn mezcla_mut(&mut self) -> &mut Mezcla {
+        &mut self.mezcla
+    }
+
+    /// Estado nuevo desde fuera. Devuelve si cambia lo que se ve.
+    pub fn set_state(&mut self, new: MixState) -> bool {
+        let side = new != self.state;
+        self.state = new.clone();
+        let section = self.mezcla.set_state(new);
+        side || section
+    }
+
+    /// Órdenes pendientes: las de la barra y las de las secciones, en orden.
+    pub fn take_commands(&mut self) -> Vec<MixCmd> {
+        let mut out = std::mem::take(&mut self.cmds);
+        out.extend(self.mezcla.take_commands());
+        out
+    }
+
+    fn open(&mut self, i: usize) -> bool {
+        if i == self.active || !SECTION_ENABLED[i] {
+            return false;
+        }
+        self.active = i;
+        self.cmds.push(MixCmd::ShowSection(SECTION_NAMES[i]));
+        true
+    }
+
+    /// La sección abierta como vista.
+    fn section(&mut self) -> &mut dyn View {
+        &mut self.mezcla
+    }
+}
+
+impl View for Principal {
+    fn title(&self) -> &str {
+        "NovaDeck"
+    }
+
+    fn size(&self) -> (f32, f32) {
+        PREFERRED
+    }
+
+    fn min_size(&self) -> (f32, f32) {
+        MINIMUM
+    }
+
+    fn zoom(&self, width: f32, height: f32) -> f32 {
+        zoom_for(width, height)
+    }
+
+    fn resize(&mut self, width: f32, height: f32) {
+        let (w, h) = (width.max(MINIMUM.0), height.max(MINIMUM.1));
+        self.side = SidebarLayout::new(w, h);
+        self.mezcla.resize(width, height);
+    }
+
+    fn paint(&mut self, c: &Canvas<'_>, width: f32, height: f32) {
+        c.clear(BG);
+        sidebar::paint(
+            c,
+            &self.side,
+            self.active,
+            SECTION_ENABLED,
+            self.hover,
+            &self.state,
+        );
+        self.section().paint(c, width, height);
+    }
+
+    fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        if self.side.rect.contains(x, y) {
+            return self.side.nav_at(x, y).is_some_and(|i| self.open(i));
+        }
+        self.section().mouse_down(x, y)
+    }
+
+    fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        let hover = self.side.nav_at(x, y).filter(|&i| SECTION_ENABLED[i]);
+        let side = hover != self.hover;
+        self.hover = hover;
+        // La sección lo recibe siempre: un arrastre puede pasar por encima de la barra.
+        self.section().mouse_move(x, y) || side
+    }
+
+    fn mouse_up(&mut self, x: f32, y: f32) -> bool {
+        self.section().mouse_up(x, y)
+    }
+
+    fn mouse_leave(&mut self) -> bool {
+        let side = self.hover.take().is_some();
+        self.section().mouse_leave() || side
+    }
+
+    fn wheel(&mut self, x: f32, y: f32, notches: i32) -> bool {
+        self.section().wheel(x, y, notches)
+    }
+
+    fn key(&mut self, key: Key, shift: bool) -> bool {
+        if key == Key::NextSection {
+            let n = NAV_ITEMS.len();
+            let next = (1..n)
+                .map(|k| {
+                    if shift {
+                        (self.active + n - k) % n
+                    } else {
+                        (self.active + k) % n
+                    }
+                })
+                .find(|&i| SECTION_ENABLED[i]);
+            return next.is_some_and(|i| self.open(i));
+        }
+        self.section().key(key, shift)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::values::HeadphoneVolume;
+
+    use super::*;
+    use crate::mezcla::{DacLink, MixCmd, MixState};
+    use crate::{Key, View};
+    use mixer::Channel;
+
+    fn conectado() -> MixState {
+        MixState {
+            dac: DacLink::Connected,
+            master: Some(HeadphoneVolume::clamped(28)),
+            ..MixState::default()
+        }
+    }
+
+    fn principal() -> Principal {
+        let mut p = Principal::new(conectado(), "mezcla");
+        p.resize(1040.0, 646.0);
+        p
+    }
+
+    fn clic_en(p: &mut Principal, i: usize) {
+        let r = p.side.nav[i];
+        p.mouse_down(r.center_x(), r.center_y());
+        p.mouse_up(r.center_x(), r.center_y());
+    }
+
+    #[test]
+    fn la_seccion_abierta_no_se_vuelve_a_abrir() {
+        let mut p = principal();
+        clic_en(&mut p, 0);
+        assert!(p.take_commands().is_empty());
+        assert_eq!(p.active, 0);
+    }
+
+    #[test]
+    fn las_secciones_que_no_existen_no_responden() {
+        let mut p = principal();
+        for i in [1, 3, 4] {
+            clic_en(&mut p, i);
+            assert_eq!(p.active, 0);
+        }
+        assert!(p.take_commands().is_empty());
+    }
+
+    #[test]
+    fn ctrl_tab_solo_recorre_las_secciones_que_existen() {
+        let mut p = principal();
+        let antes = p.active;
+        p.key(Key::NextSection, false);
+        let despues = p.active;
+        assert!(SECTION_ENABLED[despues]);
+        if SECTION_ENABLED.iter().filter(|&&e| e).count() == 1 {
+            assert_eq!(despues, antes);
+            assert!(p.take_commands().is_empty());
+        }
+    }
+
+    #[test]
+    fn lo_que_no_es_la_barra_va_a_la_seccion() {
+        let mut p = principal();
+        // Botón de silencio de Game en Mezcla: misma posición que con la ventana sola.
+        let mut m = crate::mezcla::Mezcla::new(conectado());
+        m.resize(1040.0, 646.0);
+        let b = m.mute_button_rect(0);
+        p.mouse_down(b.center_x(), b.center_y());
+        assert_eq!(p.take_commands(), [MixCmd::Mute(Channel::Game, true)]);
+    }
+
+    #[test]
+    fn una_seccion_guardada_que_no_existe_abre_mezcla() {
+        assert_eq!(Principal::new(conectado(), "perfiles").active, 0);
+        assert_eq!(Principal::new(conectado(), "rara").active, 0);
+    }
+}

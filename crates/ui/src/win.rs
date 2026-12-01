@@ -39,9 +39,9 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
+    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW,
@@ -76,6 +76,8 @@ pub enum Key {
     Space,
     Enter,
     Escape,
+    /// `Ctrl+Tab`: siguiente sección (con `shift`, la anterior).
+    NextSection,
 }
 
 /// Una pantalla. Todo en DIPs. Los métodos de entrada devuelven `true` si hay que
@@ -1019,6 +1021,12 @@ unsafe extern "system" fn wndproc<V: View>(
                 }
                 Some(k) => {
                     let shift = GetKeyState(i32::from(VK_SHIFT.0)) < 0;
+                    let ctrl = GetKeyState(i32::from(VK_CONTROL.0)) < 0;
+                    let k = if k == Key::Tab && ctrl {
+                        Key::NextSection
+                    } else {
+                        k
+                    };
                     redraw(host(ptr).view.key(k, shift))
                 }
                 None => DefWindowProcW(hwnd, msg, wparam, lparam),

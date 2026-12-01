@@ -17,9 +17,10 @@ use crate::icon::{self, Icon};
 use crate::model::{
     Control, MASTER_STEPS, METER_SEGMENTS, Model, channel_color, channel_icon, meter_lit,
 };
+use crate::sidebar::SidebarLayout;
 use crate::theme::{
-    ACCENT, AUX, BG, BORDER, CHAT, Color, DETENT, DIM, GAME, GRIP, MUTED, RAISED, SIDEBAR, SURFACE,
-    TEXT, TEXT_2, TEXT_3, THUMB, TRACK, soft,
+    ACCENT, AUX, BG, BORDER, CHAT, Color, DETENT, DIM, GAME, GRIP, MUTED, RAISED, SURFACE, TEXT,
+    TEXT_2, TEXT_3, THUMB, TRACK, soft,
 };
 use crate::widgets::{CROSSFADER_MAX, crossfader_pos_at, crossfader_x, fader_level_at};
 use crate::{Align, Canvas, Font, Key, View};
@@ -59,7 +60,7 @@ const DRAG_THRESHOLD: f32 = 4.0;
 
 // --- Distribución -------------------------------------------------------------------
 
-const PREFERRED: (f32, f32) = (1040.0, 646.0);
+pub(crate) const PREFERRED: (f32, f32) = (1040.0, 646.0);
 /// En ventanas mayores que el diseño todo crece en proporción, en escalones (pocas
 /// cachés de texto distintas) y hasta este máximo.
 const ZOOM_STEP: f32 = 0.125;
@@ -69,15 +70,11 @@ const MAX_ZOOM: f32 = 1.75;
 const ZOOM_FILL: f32 = 0.8;
 
 /// Zoom para un área de `width`×`height`: lo que cabe del diseño, a escalones.
-fn zoom_for(width: f32, height: f32) -> f32 {
+pub(crate) fn zoom_for(width: f32, height: f32) -> f32 {
     let fit = (width / PREFERRED.0).min(height / PREFERRED.1) * ZOOM_FILL;
     ((fit / ZOOM_STEP).floor() * ZOOM_STEP).clamp(1.0, MAX_ZOOM)
 }
-const MINIMUM: (f32, f32) = (660.0, 540.0);
-const SIDEBAR_W: f32 = 212.0;
-const SIDEBAR_COMPACT_W: f32 = 68.0;
-/// Por debajo de este ancho de ventana la barra lateral queda solo con iconos.
-const COMPACT_BELOW: f32 = 960.0;
+pub(crate) const MINIMUM: (f32, f32) = (660.0, 540.0);
 const GAP: f32 = 14.0;
 const HEADER_H: f32 = 50.0;
 const BOTTOM_H: f32 = 104.0;
@@ -103,25 +100,11 @@ const MAX_STRIP_RATIO: f32 = 3.0;
 const DESIGN_STRIPS_H: f32 = 420.0;
 /// Tira por debajo de este ancho: botón de silencio solo con icono.
 const NARROW_STRIP: f32 = 120.0;
-/// Secciones de la barra lateral. Sin "Apps": se asignan desde Mezcla (D18).
-const NAV_ITEMS: [(&Icon, &str); 5] = [
-    (&icon::MIX, "Mezcla"),
-    (&icon::EQUALIZER, "Ecualizador"),
-    (&icon::HEADPHONES, "Auriculares"),
-    (&icon::PROFILES, "Perfiles"),
-    (&icon::SETTINGS, "Ajustes"),
-];
-const DEVICE_CARD_H: f32 = 160.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Layout {
     width: f32,
     height: f32,
-    compact: bool,
-    sidebar: Rect,
-    nav: [Rect; NAV_ITEMS.len()],
-    /// Tarjeta del aparato en la barra lateral (no cabe en barra compacta o ventana baja).
-    device_card: Option<Rect>,
     main: Rect,
     /// 0 = general; 1–4 = canales en el orden de [`Channel::ALL`].
     strips: [Rect; 5],
@@ -136,25 +119,10 @@ impl Layout {
     fn new(width: f32, height: f32) -> Self {
         let width = width.max(MINIMUM.0);
         let height = height.max(MINIMUM.1);
-        let compact = width < COMPACT_BELOW;
-        let side_w = if compact {
-            SIDEBAR_COMPACT_W
-        } else {
-            SIDEBAR_W
-        };
-        let sidebar = Rect::new(0.0, 0.0, side_w, height);
-        let nav = std::array::from_fn(|i| {
-            let y = 64.0 + i as f32 * 42.0;
-            if compact {
-                Rect::new((side_w - 40.0) / 2.0, y, 40.0, 40.0)
-            } else {
-                Rect::new(14.0, y, side_w - 28.0, 40.0)
-            }
-        });
-        let nav_bottom = nav[NAV_ITEMS.len() - 1].bottom();
-        let card_y = height - 16.0 - DEVICE_CARD_H;
-        let device_card = (!compact && card_y > nav_bottom + 16.0)
-            .then(|| Rect::new(14.0, card_y, side_w - 28.0, DEVICE_CARD_H));
+        // La barra lateral es de la ventana (`sidebar`); Mezcla ocupa lo que queda.
+        let side = SidebarLayout::new(width, height);
+        let compact = side.compact;
+        let side_w = side.content().x;
 
         let pad_x = if compact { 20.0 } else { 28.0 };
         // Espacio disponible; la consola ocupa como mucho su tamaño proporcionado y se
@@ -194,10 +162,6 @@ impl Layout {
         Self {
             width,
             height,
-            compact,
-            sidebar,
-            nav,
-            device_card,
             main,
             strips,
             app_rows,
@@ -745,6 +709,12 @@ impl Mezcla {
         }
     }
 
+    /// Botón de silencio del canal `i` (para pruebas de la ventana).
+    #[cfg(test)]
+    pub(crate) fn mute_button_rect(&self, i: usize) -> Rect {
+        self.layout.mute_button(i)
+    }
+
     /// Órdenes pendientes del usuario, en orden.
     pub fn take_commands(&mut self) -> Vec<MixCmd> {
         self.model.take_commands()
@@ -827,8 +797,6 @@ impl View for Mezcla {
     }
 
     fn paint(&mut self, c: &Canvas<'_>, _width: f32, _height: f32) {
-        c.clear(BG);
-        self.paint_sidebar(c);
         self.paint_header(c);
         self.paint_master(c);
         for i in 0..4 {
@@ -959,10 +927,7 @@ impl Mezcla {
     }
 
     fn icon_box(c: &Canvas<'_>, cx: f32, cy: f32, size: f32, bg: Color, icon: &Icon, fg: Color) {
-        let b = Rect::centered(cx, cy, size, size);
-        c.fill(b, size * 0.32, bg);
-        let s = size * 0.53;
-        c.icon(icon, Rect::centered(cx, cy, s, s), fg);
+        crate::sidebar::icon_box(c, cx, cy, size, bg, icon, fg);
     }
 
     /// Cifra grande con la unidad pequeña al lado, centradas juntas.
@@ -989,156 +954,6 @@ impl Mezcla {
                 TEXT_2,
                 Align::Left,
             );
-        }
-    }
-
-    fn paint_sidebar(&self, c: &Canvas<'_>) {
-        let l = &self.layout;
-        c.fill(l.sidebar, 0.0, SIDEBAR);
-        // Marca.
-        let brand_x = if l.compact {
-            l.sidebar.center_x()
-        } else {
-            24.0 + 15.0
-        };
-        Self::icon_box(c, brand_x, 30.0, 30.0, soft(ACCENT), &icon::MIX, ACCENT);
-        if !l.compact {
-            c.text(
-                "NovaDeck",
-                Rect::new(64.0, 18.0, 140.0, 24.0),
-                Font::Brand,
-                TEXT,
-                Align::Left,
-            );
-        }
-        // Secciones (por ahora solo Mezcla; el resto llega en etapas siguientes).
-        for (i, (icon, name)) in NAV_ITEMS.iter().enumerate() {
-            let r = l.nav[i];
-            let active = i == 0;
-            if active {
-                c.fill(r, 10.0, soft(ACCENT));
-            }
-            let fg = if active { ACCENT } else { TEXT_3 };
-            let icon_cx = if l.compact { r.center_x() } else { r.x + 21.0 };
-            c.icon(icon, Rect::centered(icon_cx, r.center_y(), 18.0, 18.0), fg);
-            if !l.compact {
-                c.text(
-                    name,
-                    Rect::new(r.x + 42.0, r.y, r.w - 42.0, r.h),
-                    if active { Font::NavActive } else { Font::Nav },
-                    if active { TEXT } else { TEXT_3 },
-                    Align::Left,
-                );
-            }
-        }
-        let (status, dot) = self.status();
-        match l.device_card {
-            Some(card) => self.paint_device_card(c, card, status, dot),
-            None => {
-                // Compacta: solo el punto de estado al pie.
-                c.fill(
-                    Rect::centered(l.sidebar.center_x(), l.height - 28.0, 10.0, 10.0),
-                    5.0,
-                    dot,
-                );
-            }
-        }
-    }
-
-    /// Texto y color del estado del aparato.
-    fn status(&self) -> (&'static str, Color) {
-        match self.model.state.dac {
-            DacLink::Searching => ("Buscando la base…", CHAT),
-            DacLink::Connected => match self.model.state.headset {
-                Some(h) if h.connected && h.headset_battery.is_low() => ("Batería baja", CHAT),
-                Some(h) if h.connected => ("Todo en orden", AUX),
-                _ => ("Auriculares apagados", TEXT_3),
-            },
-        }
-    }
-
-    fn paint_device_card(&self, c: &Canvas<'_>, r: Rect, status: &str, dot: Color) {
-        c.fill(r, 14.0, SURFACE);
-        let x = r.x + 14.0;
-        let w = r.w - 28.0;
-        Self::icon_box(
-            c,
-            x + 17.0,
-            r.y + 31.0,
-            34.0,
-            RAISED,
-            &icon::HEADPHONES,
-            TEXT,
-        );
-        c.text(
-            "Arctis Nova Pro",
-            Rect::new(x + 44.0, r.y + 22.0, w - 44.0, 18.0),
-            Font::Label,
-            TEXT,
-            Align::Left,
-        );
-        // El estado en su propia línea, con todo el ancho de la tarjeta.
-        c.fill(Rect::centered(x + 3.5, r.y + 67.0, 7.0, 7.0), 3.5, dot);
-        c.text(
-            status,
-            Rect::new(x + 13.0, r.y + 58.0, w - 13.0, 18.0),
-            Font::Small,
-            TEXT_2,
-            Align::Left,
-        );
-
-        let headset = self.model.state.headset.filter(|_| self.model.connected());
-        let rows = [
-            (
-                "Auriculares",
-                headset.map(|h| {
-                    if h.connected {
-                        Some(h.headset_battery)
-                    } else {
-                        None
-                    }
-                }),
-                "apagados",
-            ),
-            (
-                "Batería de la base",
-                headset.map(|h| h.dock_battery),
-                "sin batería",
-            ),
-        ];
-        for (k, (label, battery, missing)) in rows.into_iter().enumerate() {
-            let y = r.y + 86.0 + k as f32 * 34.0;
-            c.text(
-                label,
-                Rect::new(x, y, w, 16.0),
-                Font::Small,
-                TEXT_2,
-                Align::Left,
-            );
-            let bar = Rect::new(x, y + 21.0, w, 5.0);
-            c.fill(bar, 2.5, TRACK);
-            let (value, pct, color) = match battery {
-                None => ("—".to_string(), 0, TEXT_2),
-                Some(None) => (missing.to_string(), 0, TEXT_2),
-                Some(Some(b)) => {
-                    let color = if b.is_low() { CHAT } else { AUX };
-                    (format!("{} %", b.percent()), b.percent(), color)
-                }
-            };
-            c.text(
-                &value,
-                Rect::new(x, y, w, 16.0),
-                Font::SmallBold,
-                TEXT,
-                Align::Right,
-            );
-            if pct > 0 {
-                c.fill(
-                    Rect::new(bar.x, bar.y, bar.w * f32::from(pct) / 100.0, bar.h),
-                    2.5,
-                    color,
-                );
-            }
         }
     }
 
@@ -1723,7 +1538,6 @@ mod tests {
             (2560.0, 1380.0),
         ] {
             let l = Layout::new(w, h);
-            assert_eq!(l.compact, w < COMPACT_BELOW, "{w}x{h}");
             // Las tiras ocupan el ancho del contenido, sin salirse ni pisarse.
             assert!((l.strips[4].right() - l.main.right()).abs() < 0.01);
             for k in 0..4 {
@@ -1757,10 +1571,8 @@ mod tests {
             assert!(l.strips[0].h <= (l.strips[0].w * MAX_STRIP_RATIO).max(DESIGN_STRIPS_H) + 0.01);
             assert!(l.chatmix.right() < l.mic.x);
             assert!(l.cross_track().w > 120.0, "{w}x{h}");
-            // La tarjeta del aparato no pisa las secciones.
-            if let Some(card) = l.device_card {
-                assert!(card.y > l.nav[4].bottom());
-            }
+            // La consola no se mete en la barra lateral.
+            assert!(l.main.x >= SidebarLayout::new(w, h).content().x);
         }
         assert_eq!(Layout::new(10.0, 10.0), Layout::new(MINIMUM.0, MINIMUM.1));
     }
@@ -1775,7 +1587,7 @@ mod tests {
         let l = Layout::new(w, h);
         assert!((l.strips[0].w - MAX_STRIP_W).abs() < 0.01);
         assert!((l.strips[0].h - MAX_STRIP_W * MAX_STRIP_RATIO).abs() < 0.01);
-        let left = l.main.x - (SIDEBAR_W + 28.0);
+        let left = l.main.x - (crate::sidebar::SIDEBAR_W + 28.0);
         let right = (w - 28.0) - l.main.right();
         assert!((left - right).abs() < 0.01 && left > 100.0);
         let top = l.main.y - 18.0;
@@ -2347,19 +2159,6 @@ mod tests {
             for i in 0..4 {
                 let gap = l.mute_button(i).y - l.fader_track(i).bottom();
                 assert!((gap - 20.0).abs() < 0.01, "{w}x{h}: {gap}");
-            }
-        }
-    }
-
-    #[test]
-    fn la_barra_lateral_tiene_cinco_secciones() {
-        assert_eq!(NAV_ITEMS.len(), 5);
-        assert!(NAV_ITEMS.iter().all(|(_, name)| *name != "Apps")); // D18
-        for (w, h) in [MINIMUM, PREFERRED] {
-            let l = Layout::new(w, h);
-            assert_eq!(l.nav.len(), 5);
-            if let Some(card) = l.device_card {
-                assert!(card.y > l.nav[4].bottom());
             }
         }
     }

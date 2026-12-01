@@ -7,11 +7,12 @@
 use mixer::Channel;
 use protocol::HeadsetStatus;
 use protocol::values::{Battery, ChatMix, EqPreset, HeadphoneVolume, StreamMix};
-use ui::mezcla::{AppChip, DacLink, Mezcla, MixCmd, MixState};
+use ui::mezcla::{AppChip, DacLink, MixCmd, MixState};
+use ui::principal::Principal;
 use ui::{Canvas, Key, View, Waker};
 
 struct Demo {
-    screen: Mezcla,
+    screen: Principal,
     state: MixState,
 }
 
@@ -135,7 +136,7 @@ fn main() -> windows::core::Result<()> {
         state.headset = None;
     }
     let demo = Demo {
-        screen: Mezcla::new(state.clone()),
+        screen: Principal::new(state.clone(), "mezcla"),
         state,
     };
     ui::run(demo, &Waker::new())?;

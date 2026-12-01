@@ -34,8 +34,9 @@ use device::{Device, DeviceEvent, HidConnector, Timing};
 use mixer::Channel;
 use protocol::values::ChatMix;
 use store::Store;
-use ui::mezcla::{DacLink, Mezcla, MixCmd, MixState};
+use ui::mezcla::{DacLink, MixCmd, MixState};
 use ui::panel::Panel;
+use ui::principal::Principal;
 use ui::{Canvas, Key, Shell, TrayOptions, View, Waker};
 
 use crate::audio::{AppsByChannel, Audio, AudioCmd, AudioEvent};
@@ -177,7 +178,7 @@ struct Handles {
 /// La app en el hilo de las ventanas: Core + las dos vistas + mandos de los demás hilos.
 struct App {
     core: Core,
-    mezcla: Mezcla,
+    principal: Principal,
     panel: Panel,
     rx: Receiver<AppMsg>,
     apps: AppsByChannel,
@@ -190,9 +191,10 @@ struct App {
 
 impl App {
     fn new(core: Core, rx: Receiver<AppMsg>, handles: Handles, shell: Shell) -> Self {
+        let principal = Principal::new(MixState::default(), &core.config.section);
         Self {
             core,
-            mezcla: Mezcla::new(MixState::default()),
+            principal,
             panel: Panel::new(MixState::default()),
             rx,
             apps: AppsByChannel::default(),
@@ -285,14 +287,14 @@ impl App {
     fn refresh(&mut self) -> bool {
         let state = self.view_state();
         self.shell.set_tip(&self.tip());
-        let a = self.mezcla.set_state(state.clone());
+        let a = self.principal.set_state(state.clone());
         let b = self.panel.set_state(state);
         a || b
     }
 
     /// Tras una entrada: ejecutar lo que pidió el usuario y repintar si hace falta.
     fn after_input(&mut self, changed: bool) -> bool {
-        let mut cmds = self.mezcla.take_commands();
+        let mut cmds = self.principal.take_commands();
         cmds.extend(self.panel.take_commands());
         if cmds.is_empty() {
             return changed;
@@ -345,7 +347,7 @@ impl App {
                 AppMsg::Audio(AudioEvent::Running(running)) => {
                     // Solo si el botón "+" sigue esperando la lista.
                     if let Some(channel) = self.pick_for {
-                        self.mezcla.open_picker(channel, running);
+                        self.principal.mezcla_mut().open_picker(channel, running);
                     }
                 }
             }
@@ -396,7 +398,7 @@ impl<const PANEL: bool> Window<PANEL> {
         let changed = if PANEL {
             f(&mut app.panel)
         } else {
-            f(&mut app.mezcla)
+            f(&mut app.principal)
         };
         app.after_input(changed)
     }
@@ -411,7 +413,7 @@ impl<const PANEL: bool> View for Window<PANEL> {
         if PANEL {
             app.panel.size()
         } else {
-            app.mezcla.size()
+            app.principal.size()
         }
     }
     fn min_size(&self) -> (f32, f32) {
@@ -419,7 +421,7 @@ impl<const PANEL: bool> View for Window<PANEL> {
         if PANEL {
             app.panel.min_size()
         } else {
-            app.mezcla.min_size()
+            app.principal.min_size()
         }
     }
     fn zoom(&self, w: f32, h: f32) -> f32 {
@@ -427,7 +429,7 @@ impl<const PANEL: bool> View for Window<PANEL> {
         if PANEL {
             app.panel.zoom(w, h)
         } else {
-            app.mezcla.zoom(w, h)
+            app.principal.zoom(w, h)
         }
     }
     fn resize(&mut self, w: f32, h: f32) {
@@ -435,7 +437,7 @@ impl<const PANEL: bool> View for Window<PANEL> {
         if PANEL {
             app.panel.resize(w, h);
         } else {
-            app.mezcla.resize(w, h);
+            app.principal.resize(w, h);
         }
     }
     fn paint(&mut self, c: &Canvas<'_>, w: f32, h: f32) {
@@ -443,7 +445,7 @@ impl<const PANEL: bool> View for Window<PANEL> {
         if PANEL {
             app.panel.paint(c, w, h);
         } else {
-            app.mezcla.paint(c, w, h);
+            app.principal.paint(c, w, h);
         }
     }
     fn mouse_down(&mut self, x: f32, y: f32) -> bool {

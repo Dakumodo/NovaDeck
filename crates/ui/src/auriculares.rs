@@ -631,16 +631,17 @@ impl View for Auriculares {
         if s > 8.0 {
             let cy = l.illus.center_y() - if on { 0.0 } else { 10.0 };
             let r = Rect::centered(l.illus.center_x(), cy, s, s);
-            // Encendidos: almohadillas rellenas. Apagados o sin base: tachados.
+            // Almohadillas rellenas siempre; apagados o sin base: atenuados y tachados.
             let headset_on = on && self.state.headset.is_some_and(|h| h.connected);
-            if headset_on {
-                c.icon(&icon::HEADPHONES, r, GRIP);
-                let radius = icon::HEADPHONE_CUPS[0].4 * s / 24.0;
-                for cup in cup_rects(r) {
-                    c.fill(cup, radius, GRIP);
-                }
+            let (figure, color) = if headset_on {
+                (&icon::HEADPHONES, GRIP)
             } else {
-                c.icon(&icon::HEADPHONES_OFF, r, DIM);
+                (&icon::HEADPHONES_OFF, DIM)
+            };
+            c.icon(figure, r, color);
+            let radius = icon::HEADPHONE_CUPS[0].4 * s / 24.0;
+            for cup in cup_rects(r) {
+                c.fill(cup, radius, color);
             }
             if !on && l.illus.h > 60.0 {
                 c.text(

@@ -96,11 +96,11 @@ const MAX_STRIP_RATIO: f32 = 3.0;
 const DESIGN_STRIPS_H: f32 = 420.0;
 /// Tira por debajo de este ancho: botón de silencio solo con icono.
 const NARROW_STRIP: f32 = 120.0;
-const NAV_ITEMS: [(&Icon, &str); 6] = [
+/// Secciones de la barra lateral. Sin "Apps": se asignan desde Mezcla (D18).
+const NAV_ITEMS: [(&Icon, &str); 5] = [
     (&icon::MIX, "Mezcla"),
     (&icon::EQUALIZER, "Ecualizador"),
     (&icon::HEADPHONES, "Auriculares"),
-    (&icon::APPS, "Apps"),
     (&icon::PROFILES, "Perfiles"),
     (&icon::SETTINGS, "Ajustes"),
 ];
@@ -112,7 +112,7 @@ struct Layout {
     height: f32,
     compact: bool,
     sidebar: Rect,
-    nav: [Rect; 6],
+    nav: [Rect; NAV_ITEMS.len()],
     /// Tarjeta del aparato en la barra lateral (no cabe en barra compacta o ventana baja).
     device_card: Option<Rect>,
     main: Rect,
@@ -144,7 +144,7 @@ impl Layout {
                 Rect::new(14.0, y, side_w - 28.0, 40.0)
             }
         });
-        let nav_bottom = nav[5].bottom();
+        let nav_bottom = nav[NAV_ITEMS.len() - 1].bottom();
         let card_y = height - 16.0 - DEVICE_CARD_H;
         let device_card = (!compact && card_y > nav_bottom + 16.0)
             .then(|| Rect::new(14.0, card_y, side_w - 28.0, DEVICE_CARD_H));
@@ -1618,7 +1618,7 @@ mod tests {
             assert!(l.cross_track().w > 120.0, "{w}x{h}");
             // La tarjeta del aparato no pisa las secciones.
             if let Some(card) = l.device_card {
-                assert!(card.y > l.nav[5].bottom());
+                assert!(card.y > l.nav[4].bottom());
             }
         }
         assert_eq!(Layout::new(10.0, 10.0), Layout::new(MINIMUM.0, MINIMUM.1));
@@ -2186,6 +2186,19 @@ mod tests {
                 );
                 // No pisa el icono del canal (34 de ancho, centrado, de y + 16 a y + 50).
                 assert!(b.x >= s.center_x() + 17.0, "{w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn la_barra_lateral_tiene_cinco_secciones() {
+        assert_eq!(NAV_ITEMS.len(), 5);
+        assert!(NAV_ITEMS.iter().all(|(_, name)| *name != "Apps")); // D18
+        for (w, h) in [MINIMUM, PREFERRED] {
+            let l = Layout::new(w, h);
+            assert_eq!(l.nav.len(), 5);
+            if let Some(card) = l.device_card {
+                assert!(card.y > l.nav[4].bottom());
             }
         }
     }

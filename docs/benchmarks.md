@@ -14,6 +14,7 @@ contra la versión Python.
 | Demo de Mezcla (sin DAC ni audio) | — | 18,5–22 MB | ~32 MB | 13–15 | Rango de 6 tomas; ruido de ±2 MB |
 | **App completa, etapa 1a** (ventana + DAC + audio) | 879 KB | 24,5 MB | 37,1 MB | 22 | DAC conectado, 2 apps sonando |
 | **App de bandeja, etapa 1b** (ventana + panel + bandeja) | 977 KB | 30,7 MB | 41,4 MB | 20 | Tras abrir el panel una vez (segundo render target y su caché de texto); 5 apps sonando |
+| **Etapa 1c, asignar apps** (arrastrar, flechas, "…", "+") | 916 KB | 23,8 MB | 37,9 MB | 20 | Ventana abierta 5 s, sin abrir el panel; 3 apps sonando; headset apagado. Nueva dependencia: ninguna (feature `Win32_UI_Controls_Dialogs`) |
 | Demo de Mezcla **maximizada** en 1440p al 100 % (zoom ×2) | — | 52,7 MB | — | — | Casi todo es la superficie de dibujo por software: 2576×1408 px × 4 B ≈ 14,5 MB por búfer |
 
 ### De dónde sale la memoria de la pantalla Mezcla

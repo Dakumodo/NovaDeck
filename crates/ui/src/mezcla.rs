@@ -79,9 +79,12 @@ const HEADER_H: f32 = 50.0;
 const BOTTOM_H: f32 = 104.0;
 /// Encima del fader: icono, nombre y cifra. Debajo: nota, botón y apps.
 const STRIP_TOP: f32 = 124.0;
-/// Bajo el fader, sin contar las apps: hueco 20, nota 16, hueco 10, botón 30, hueco 10
-/// y margen 12.
-const BELOW_FADER: f32 = 98.0;
+/// Bajo el fader, sin contar las apps: hueco 20 (el tirador asoma 11), botón de silencio
+/// 30, hueco 10, [apps], hueco 6, botón "+" 22 y margen 8.
+const BELOW_FADER: f32 = 96.0;
+/// Botón "+" al pie de la tira: lado y margen inferior.
+const ADD_SIZE: f32 = 22.0;
+const ADD_MARGIN: f32 = 8.0;
 /// Recorrido mínimo del fader antes de dar filas a las apps.
 const FADER_MIN: f32 = 110.0;
 const APP_ROW_H: f32 = 24.0;
@@ -222,17 +225,6 @@ impl Layout {
         self.strips[0].w < NARROW_STRIP
     }
 
-    /// Nota "Suena al X %", bajo el fader (y bajo el tirador cuando está a 0).
-    fn note_rect(&self, i: usize) -> Rect {
-        let s = self.strip(i);
-        Rect::new(
-            s.x + 4.0,
-            self.fader_track(i).bottom() + 20.0,
-            s.w - 8.0,
-            16.0,
-        )
-    }
-
     fn mute_button(&self, i: usize) -> Rect {
         let s = self.strip(i);
         let w = if self.narrow() {
@@ -240,14 +232,24 @@ impl Layout {
         } else {
             (s.w - 24.0).min(116.0)
         };
-        Rect::centered(s.center_x(), self.note_rect(i).bottom() + 25.0, w, 30.0)
+        Rect::new(
+            s.center_x() - w / 2.0,
+            self.fader_track(i).bottom() + 20.0,
+            w,
+            30.0,
+        )
     }
 
-    /// Botón "+" del canal: esquina de arriba a la derecha de la tira (junto al icono del
-    /// canal no pisa nada a ningún tamaño; al lado de "Silenciar" no cabe).
+    /// Botón "+" del canal: fijo al pie de la tira, centrado, debajo de las apps (no se
+    /// mueve con ellas).
     fn add_button(&self, i: usize) -> Rect {
         let s = self.strip(i);
-        Rect::new(s.right() - 8.0 - 22.0, s.y + 8.0, 22.0, 22.0)
+        Rect::new(
+            s.center_x() - ADD_SIZE / 2.0,
+            s.bottom() - ADD_MARGIN - ADD_SIZE,
+            ADD_SIZE,
+            ADD_SIZE,
+        )
     }
 
     /// Zona de las apps del canal: `app_rows` filas bajo el botón de silencio.
@@ -1107,30 +1109,18 @@ impl Mezcla {
                 color,
             );
         }
-        let note = if self.model.connected() {
-            "Sigue a la rueda"
-        } else {
-            "Sin conexión"
-        };
-        let note2 = if self.model.connected() {
-            "del DAC"
-        } else {
-            "con la base"
-        };
-        c.text(
-            note,
-            Rect::new(s.x, s.bottom() - 50.0, s.w, 16.0),
-            Font::Small,
-            TEXT_3,
-            Align::Center,
-        );
-        c.text(
-            note2,
-            Rect::new(s.x, s.bottom() - 34.0, s.w, 16.0),
-            Font::Small,
-            TEXT_3,
-            Align::Center,
-        );
+        // Sin base, el medidor queda vacío: se dice por qué.
+        if !self.model.connected() {
+            for (text, dy) in [("Sin conexión", 50.0), ("con la base", 34.0)] {
+                c.text(
+                    text,
+                    Rect::new(s.x, s.bottom() - dy, s.w, 16.0),
+                    Font::Small,
+                    TEXT_3,
+                    Align::Center,
+                );
+            }
+        }
     }
 
     fn paint_channel(&self, c: &Canvas<'_>, i: usize) {
@@ -1191,26 +1181,6 @@ impl Mezcla {
             );
         }
 
-        // Nota: lo que reciben de verdad las apps (D14).
-        let (note, note_color) = if level.muted {
-            ("En silencio".to_string(), MUTED)
-        } else {
-            let side = match ch {
-                Channel::Game => u32::from(self.model.state.chatmix.game()),
-                Channel::Chat => u32::from(self.model.state.chatmix.chat()),
-                _ => 100,
-            };
-            let pct = (u32::from(level.level) * side + 50) / 100;
-            (format!("Suena al {pct} %"), TEXT_2)
-        };
-        c.text(
-            &note,
-            l.note_rect(i),
-            Font::Small,
-            note_color,
-            Align::Center,
-        );
-
         // Silencio.
         let b = l.mute_button(i);
         let hover = self.model.hover == Some(Control::Mute(i));
@@ -1261,7 +1231,7 @@ impl Mezcla {
         // Botón "+": meter un exe en el canal aunque no suene.
         let b = l.add_button(i);
         let hover = self.model.hover == Some(Control::AddApp(i));
-        c.fill(b, b.w / 2.0, RAISED);
+        c.fill(b, b.w / 2.0, if hover { BORDER } else { RAISED });
         c.text(
             "+",
             b,
@@ -1409,19 +1379,16 @@ impl Mezcla {
             TEXT,
             Align::Left,
         );
-        let sub = if on {
-            "equilibrio entre voz y juego · gira la rueda del DAC"
-        } else {
-            "sin la base no hay ChatMix"
-        };
-        let sx = m.x + 20.0 + title_w + 8.0;
-        c.text(
-            sub,
-            Rect::new(sx, m.y + 15.0, m.right() - 20.0 - sx, 20.0),
-            Font::Small,
-            TEXT_3,
-            Align::Left,
-        );
+        if !on {
+            let sx = m.x + 20.0 + title_w + 8.0;
+            c.text(
+                "sin la base no hay ChatMix",
+                Rect::new(sx, m.y + 15.0, m.right() - 20.0 - sx, 20.0),
+                Font::Small,
+                TEXT_3,
+                Align::Left,
+            );
+        }
 
         let mix = self.model.state.chatmix;
         let row = m.y + 66.0;
@@ -1603,14 +1570,19 @@ mod tests {
             // Fader y medidor con recorrido útil; el botón no pisa el fader.
             for i in 0..4 {
                 assert!(l.fader_track(i).h >= 56.0, "{w}x{h}");
-                // El tirador (11 por debajo del final de la pista) no pisa la nota.
-                assert!(l.fader_track(i).bottom() + 11.0 < l.note_rect(i).y);
+                // El tirador (11 por debajo del final de la pista) no pisa el botón.
+                assert!(l.fader_track(i).bottom() + 11.0 < l.mute_button(i).y);
+                // Las apps no pisan el "+".
+                assert!(
+                    l.apps_zone(i).bottom() + 4.0 <= l.add_button(i).y,
+                    "{w}x{h}"
+                );
                 // Las apps caben en la tira.
                 assert!(
                     l.apps_zone(i).bottom() <= l.strip(i).bottom() - 10.0,
                     "{w}x{h}"
                 );
-                assert!(l.mute_button(i).y > l.fader_track(i).bottom() + 20.0);
+                assert!(l.mute_button(i).y >= l.fader_track(i).bottom() + 20.0 - 0.01);
                 assert!(l.mute_button(i).right() <= l.strip(i).right());
             }
             assert!(l.meter().h >= 100.0);
@@ -2180,18 +2152,37 @@ mod tests {
     }
 
     #[test]
-    fn el_boton_mas_cabe_en_la_tira_al_minimo_y_en_grande() {
+    fn el_mas_queda_al_pie_de_la_tira_sin_moverse() {
         for (w, h) in [MINIMUM, PREFERRED, (2560.0, 1380.0)] {
+            let mut pos = None;
+            for n in [0, 3, 12] {
+                let mut s = con_apps();
+                s.apps[2] = (0..n)
+                    .map(|k| AppChip::named(format!("App{k:02}")))
+                    .collect();
+                let mut m = Mezcla::new(s);
+                m.resize(w, h);
+                let l = &m.layout;
+                let b = l.add_button(2);
+                let s = l.strip(2);
+                // Al pie de la tira, debajo de las apps, sin salirse.
+                assert!(b.y >= l.apps_zone(2).bottom() + 4.0, "{w}x{h}");
+                assert!(b.bottom() <= s.bottom() - 6.0, "{w}x{h}");
+                assert!((b.center_x() - s.center_x()).abs() < 0.01);
+                // No depende de cuántas apps hay.
+                assert_eq!(*pos.get_or_insert(b), b, "{w}x{h}, {n} apps");
+            }
+        }
+    }
+
+    #[test]
+    fn sin_nota_bajo_el_fader() {
+        // El botón de silencio va justo bajo el fader (sin "Suena al X %" en medio).
+        for (w, h) in [MINIMUM, PREFERRED] {
             let l = Layout::new(w, h);
             for i in 0..4 {
-                let b = l.add_button(i);
-                let s = l.strip(i);
-                assert!(
-                    s.contains(b.x, b.y) && s.contains(b.right(), b.bottom()),
-                    "{w}x{h}"
-                );
-                // No pisa el icono del canal (34 de ancho, centrado, de y + 16 a y + 50).
-                assert!(b.x >= s.center_x() + 17.0, "{w}x{h}");
+                let gap = l.mute_button(i).y - l.fader_track(i).bottom();
+                assert!((gap - 20.0).abs() < 0.01, "{w}x{h}: {gap}");
             }
         }
     }

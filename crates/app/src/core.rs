@@ -73,7 +73,13 @@ pub struct Core {
     first_run: bool,
     /// Ya hubo una conexión: las siguientes se avisan como "vuelve a estar conectada".
     was_connected: bool,
+    /// General silenciado desde NovaDeck: el volumen que había, para devolverlo. El DAC
+    /// no tiene comando de silencio; se le manda el mínimo.
+    master_saved: Option<HeadphoneVolume>,
 }
+
+/// Lo que se manda al DAC para silenciar el general: su escalón más bajo (0 %).
+const MASTER_SILENT: HeadphoneVolume = HeadphoneVolume::MIN;
 
 impl Core {
     pub fn new(config: Config, first_run: bool) -> Self {
@@ -87,6 +93,20 @@ impl Core {
             low_battery_warned: false,
             was_connected: false,
             first_run,
+            master_saved: None,
+        }
+    }
+
+    pub fn master_muted(&self) -> bool {
+        self.master_saved.is_some()
+    }
+
+    /// Al salir: si el general está silenciado, devolverle su volumen (no dejar el DAC
+    /// callado).
+    pub fn on_shutdown(&mut self) -> Vec<Action> {
+        match self.master_saved.take() {
+            Some(v) if self.dac.is_some() => vec![Action::Dac(Setting::HeadphoneVolume(v))],
+            _ => Vec::new(),
         }
     }
 
@@ -226,6 +246,11 @@ impl Core {
             }
             // El master no se guarda nunca: solo se muestra.
             Setting::HeadphoneVolume(v) => {
+                // En silencio, el mínimo es el eco de lo que mandó NovaDeck; otro valor es
+                // la rueda: quita el silencio.
+                if v != MASTER_SILENT {
+                    self.master_saved = None;
+                }
                 if let Some(d) = &mut self.dac {
                     d.master = v;
                 }
@@ -251,10 +276,30 @@ impl Core {
         let connected = self.dac.is_some();
         match cmd {
             MixCmd::Master(v) => {
-                if let Some(d) = &mut self.dac
-                    && replace(&mut d.master, v)
-                {
-                    out.push(Action::Dac(Setting::HeadphoneVolume(v)));
+                if let Some(d) = &mut self.dac {
+                    self.master_saved = None; // mover el medidor quita el silencio
+                    if replace(&mut d.master, v) {
+                        out.push(Action::Dac(Setting::HeadphoneVolume(v)));
+                    }
+                }
+            }
+            MixCmd::MasterMute(mute) => {
+                if let Some(d) = &mut self.dac {
+                    let target = match (mute, self.master_saved) {
+                        (true, None) => {
+                            self.master_saved = Some(d.master);
+                            Some(MASTER_SILENT)
+                        }
+                        (false, Some(v)) => {
+                            self.master_saved = None;
+                            Some(v)
+                        }
+                        _ => None,
+                    };
+                    if let Some(v) = target {
+                        d.master = v;
+                        out.push(Action::Dac(Setting::HeadphoneVolume(v)));
+                    }
                 }
             }
             MixCmd::Level(c, level) => {
@@ -749,5 +794,69 @@ mod tests {
         );
         assert!(core.on_exe_picked("", Channel::Media).is_empty());
         assert!(core.config.rules.assignments().is_empty());
+    }
+
+    // --- Silencio del general (no hay comando: volumen al mínimo y se recuerda) ---
+
+    fn conectado(raw: u8) -> Core {
+        let mut core = Core::new(Config::default(), false);
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+        core.on_device(evento(Setting::HeadphoneVolume(HeadphoneVolume::clamped(
+            raw,
+        ))));
+        core
+    }
+
+    fn vol(raw: u8) -> Action {
+        Action::Dac(Setting::HeadphoneVolume(HeadphoneVolume::clamped(raw)))
+    }
+
+    #[test]
+    fn silenciar_el_general_manda_el_minimo_y_quitarlo_devuelve_el_volumen() {
+        let mut core = conectado(20);
+        assert_eq!(core.on_ui(MixCmd::MasterMute(true)), [vol(56)]);
+        assert!(core.master_muted());
+        assert_eq!(core.dac.unwrap().master.get(), 56);
+        assert!(core.on_ui(MixCmd::MasterMute(true)).is_empty()); // ya estaba
+        // El DAC confirma el mínimo: sigue en silencio.
+        core.on_device(evento(Setting::HeadphoneVolume(HeadphoneVolume::clamped(
+            56,
+        ))));
+        assert!(core.master_muted());
+        assert_eq!(core.on_ui(MixCmd::MasterMute(false)), [vol(20)]);
+        assert!(!core.master_muted());
+        assert!(core.on_ui(MixCmd::MasterMute(false)).is_empty());
+    }
+
+    #[test]
+    fn mover_la_rueda_o_el_medidor_quita_el_silencio() {
+        let mut core = conectado(20);
+        core.on_ui(MixCmd::MasterMute(true));
+        core.on_device(evento(Setting::HeadphoneVolume(HeadphoneVolume::clamped(
+            50,
+        ))));
+        assert!(!core.master_muted());
+        assert!(core.on_ui(MixCmd::MasterMute(false)).is_empty()); // nada que devolver
+        core.on_ui(MixCmd::MasterMute(true));
+        assert_eq!(
+            core.on_ui(MixCmd::Master(HeadphoneVolume::clamped(30))),
+            [vol(30)]
+        );
+        assert!(!core.master_muted());
+    }
+
+    #[test]
+    fn sin_base_no_se_silencia() {
+        let mut core = Core::new(Config::default(), false);
+        assert!(core.on_ui(MixCmd::MasterMute(true)).is_empty());
+        assert!(!core.master_muted());
+    }
+
+    #[test]
+    fn al_salir_en_silencio_se_devuelve_el_volumen() {
+        let mut core = conectado(20);
+        assert!(core.on_shutdown().is_empty());
+        core.on_ui(MixCmd::MasterMute(true));
+        assert_eq!(core.on_shutdown(), [vol(20)]);
     }
 }

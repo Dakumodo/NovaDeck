@@ -53,6 +53,8 @@ pub type HeadphoneVolume = Ranged<0, 56>;
 impl Ranged<0, 56> {
     /// Número de escalones distintos.
     pub const STEPS: u8 = 57;
+    /// El escalón más bajo (0 %; raw 56, la escala va invertida).
+    pub const MIN: Self = Self(56);
 
     /// Un escalón más alto (raw − 1).
     pub fn louder(self) -> Self {

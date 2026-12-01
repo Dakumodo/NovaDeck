@@ -23,6 +23,7 @@ impl Demo {
             let s = &mut self.state;
             match cmd {
                 MixCmd::Master(v) => s.master = Some(v),
+                MixCmd::MasterMute(m) => s.master_muted = m,
                 MixCmd::Level(c, v) => s.channels[index(c)].level = v,
                 MixCmd::Mute(c, m) => s.channels[index(c)].muted = m,
                 MixCmd::ChatMix(m) => s.chatmix = m,

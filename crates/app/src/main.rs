@@ -230,6 +230,7 @@ impl App {
                 Link::Connected => DacLink::Connected,
             },
             master: core.dac.map(|d| d.master),
+            master_muted: core.master_muted(),
             chatmix: ChatMix::from_pair(core.mix.chatmix_game, core.mix.chatmix_chat),
             channels: Channel::ALL.map(|c| p.channel(c)),
             apps: self.apps.clone(),
@@ -348,6 +349,12 @@ impl App {
         h.saver.save(self.core.config.clone());
         h.saver.finish();
         h.audio.finish();
+        // General silenciado: devolverle su volumen antes de soltar el DAC.
+        for a in self.core.on_shutdown() {
+            if let Action::Dac(s) = a {
+                h.device.write(s);
+            }
+        }
         h.device.shutdown();
         log::info("Cerrado limpio.");
     }

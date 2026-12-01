@@ -26,9 +26,11 @@ use crate::{Align, Canvas, Font, Key, View};
 
 pub use crate::model::{AppChip, DacLink, MixCmd, MixState, channel_name};
 
-/// Orden de Tab: general, cada canal (fader, silencio, sus apps y "+"), ChatMix, micro.
-const ORDER: [Control; 19] = [
+/// Orden de Tab: general (y su silencio), cada canal (fader, silencio, sus apps y "+"),
+/// ChatMix, micro.
+const ORDER: [Control; 20] = [
     Control::Master,
+    Control::MasterMute,
     Control::Fader(0),
     Control::Mute(0),
     Control::Apps(0),
@@ -274,6 +276,17 @@ impl Layout {
         )
     }
 
+    /// Botón de silencio del general, bajo el medidor (mismo tamaño que el de los canales).
+    fn master_mute_button(&self) -> Rect {
+        let s = self.strips[0];
+        let w = if self.narrow() {
+            40.0
+        } else {
+            (s.w - 24.0).min(116.0)
+        };
+        Rect::new(s.center_x() - w / 2.0, s.bottom() - 16.0 - 30.0, w, 30.0)
+    }
+
     fn meter_hit(&self) -> Rect {
         self.meter().inset(-10.0)
     }
@@ -325,6 +338,7 @@ impl Layout {
             Control::Master => (self.meter_hit(), 22.0),
             Control::Fader(i) => (self.fader_hit(i), 14.0),
             Control::Mute(i) => (self.mute_button(i).inset(-4.0), 19.0),
+            Control::MasterMute => (self.master_mute_button().inset(-4.0), 19.0),
             Control::AddApp(i) => (self.add_button(i).inset(-3.0), 14.0),
             Control::Crossfader => (self.cross_hit(), 14.0),
             Control::Mic => (self.mic_hit().inset(-4.0), 10.0),
@@ -352,6 +366,9 @@ impl Layout {
     fn hit(&self, x: f32, y: f32) -> Option<Control> {
         if self.meter_hit().contains(x, y) {
             return Some(Control::Master);
+        }
+        if self.master_mute_button().contains(x, y) {
+            return Some(Control::MasterMute);
         }
         for i in 0..4 {
             if self.mute_button(i).contains(x, y) {
@@ -744,7 +761,11 @@ impl Mezcla {
             Control::Fader(i) => m.set_level(i, fader_level_at(l.fader_track(i), y)),
             Control::Crossfader => m.set_pos(crossfader_pos_at(l.cross_track(), x)),
             Control::Mic => m.set_mic(l.mic_at(x)),
-            Control::Mute(_) | Control::OpenMain | Control::Apps(_) | Control::AddApp(_) => false,
+            Control::Mute(_)
+            | Control::MasterMute
+            | Control::OpenMain
+            | Control::Apps(_)
+            | Control::AddApp(_) => false,
         }
     }
 
@@ -1215,6 +1236,11 @@ impl Mezcla {
                 color,
             );
         }
+        if self.model.enabled(Control::MasterMute) {
+            let hover = self.model.hover == Some(Control::MasterMute);
+            let muted = self.model.state.master_muted;
+            Self::mute_button(c, l.master_mute_button(), muted, hover, l.narrow());
+        }
         // Sin base, el medidor queda vacío: se dice por qué.
         if !self.model.connected() {
             for (text, dy) in [("Sin conexión", 50.0), ("con la base", 34.0)] {
@@ -1288,9 +1314,28 @@ impl Mezcla {
         }
 
         // Silencio.
-        let b = l.mute_button(i);
         let hover = self.model.hover == Some(Control::Mute(i));
-        let (bg, border, fg, label) = if level.muted {
+        Self::mute_button(c, l.mute_button(i), level.muted, hover, l.narrow());
+
+        // Apps que suenan en el canal.
+        self.paint_apps(c, l.apps_zone(i), &self.model.state.apps[i], color);
+        self.paint_selected(c, i);
+        // Botón "+": meter un exe en el canal aunque no suene.
+        let b = l.add_button(i);
+        let hover = self.model.hover == Some(Control::AddApp(i));
+        c.fill(b, b.w / 2.0, if hover { BORDER } else { RAISED });
+        c.text(
+            "+",
+            b,
+            Font::Label,
+            if hover { TEXT } else { TEXT_2 },
+            Align::Center,
+        );
+    }
+
+    /// Botón "Silenciar" / "Silenciado" (canales y general); estrecho, solo el icono.
+    fn mute_button(c: &Canvas<'_>, b: Rect, muted: bool, hover: bool, narrow: bool) {
+        let (bg, border, fg, label) = if muted {
             (
                 Color::hex(0xFF7A6E).with_alpha(if hover { 0.22 } else { 0.14 }),
                 Color::hex(0xFF7A6E).with_alpha(0.35),
@@ -1307,12 +1352,12 @@ impl Mezcla {
         };
         c.fill(b, 15.0, bg);
         c.stroke(b, 15.0, 1.0, border);
-        let speaker = if level.muted {
+        let speaker = if muted {
             &icon::SPEAKER_OFF
         } else {
             &icon::SPEAKER_BODY
         };
-        if l.narrow() {
+        if narrow {
             c.icon(
                 speaker,
                 Rect::centered(b.center_x(), b.center_y(), 15.0, 15.0),
@@ -1330,21 +1375,6 @@ impl Mezcla {
                 Align::Left,
             );
         }
-
-        // Apps que suenan en el canal.
-        self.paint_apps(c, l.apps_zone(i), &self.model.state.apps[i], color);
-        self.paint_selected(c, i);
-        // Botón "+": meter un exe en el canal aunque no suene.
-        let b = l.add_button(i);
-        let hover = self.model.hover == Some(Control::AddApp(i));
-        c.fill(b, b.w / 2.0, if hover { BORDER } else { RAISED });
-        c.text(
-            "+",
-            b,
-            Font::Label,
-            if hover { TEXT } else { TEXT_2 },
-            Align::Center,
-        );
     }
 
     /// Icono de una app, o su inicial en un círculo del color del canal si no tiene.
@@ -2433,6 +2463,47 @@ mod tests {
                     "{w}x{h}: {r:?}"
                 );
             }
+        }
+    }
+
+    // --- Silencio del general ---
+
+    #[test]
+    fn el_general_tiene_su_boton_de_silencio() {
+        let mut m = Mezcla::new(conectado());
+        let b = m.layout.master_mute_button();
+        assert!(m.mouse_down(b.center_x(), b.center_y()));
+        m.mouse_up(b.center_x(), b.center_y());
+        assert_eq!(m.take_commands(), [MixCmd::MasterMute(true)]);
+        assert!(m.state().master_muted);
+        m.model.focus = Control::MasterMute;
+        m.key(Key::Space, false);
+        assert_eq!(m.take_commands(), [MixCmd::MasterMute(false)]);
+        // Tab: del medidor al botón.
+        m.model.focus = Control::Master;
+        m.key(Key::Tab, false);
+        assert_eq!(m.model.focus, Control::MasterMute);
+    }
+
+    #[test]
+    fn sin_base_el_silencio_del_general_no_hace_nada() {
+        let mut m = Mezcla::new(MixState::default());
+        let b = m.layout.master_mute_button();
+        m.mouse_down(b.center_x(), b.center_y());
+        assert!(m.take_commands().is_empty());
+    }
+
+    #[test]
+    fn el_boton_del_general_va_bajo_el_medidor() {
+        for (w, h) in [MINIMUM, PREFERRED, (2560.0, 1380.0)] {
+            let l = Layout::new(w, h);
+            let b = l.master_mute_button();
+            let s = l.strips[0];
+            assert!(b.y >= l.meter().bottom() + 8.0, "{w}x{h}");
+            assert!(
+                s.contains(b.x, b.y) && s.contains(b.right(), b.bottom()),
+                "{w}x{h}"
+            );
         }
     }
 }

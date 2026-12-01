@@ -71,6 +71,8 @@ pub struct MixState {
     pub dac: DacLink,
     /// Volumen de los auriculares (la rueda del DAC). `None` sin base.
     pub master: Option<HeadphoneVolume>,
+    /// General silenciado desde NovaDeck (el DAC está al mínimo).
+    pub master_muted: bool,
     /// Último ChatMix conocido.
     pub chatmix: ChatMix,
     /// En el orden de [`Channel::ALL`].
@@ -91,6 +93,7 @@ impl Default for MixState {
         Self {
             dac: DacLink::Searching,
             master: None,
+            master_muted: false,
             chatmix: ChatMix::CENTER,
             channels: [ChannelLevel::default(); 4],
             apps: Default::default(),
@@ -108,6 +111,9 @@ impl Default for MixState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MixCmd {
     Master(HeadphoneVolume),
+    /// Silenciar el general (el DAC no tiene comando: se manda el mínimo y se recuerda
+    /// el volumen para devolverlo).
+    MasterMute(bool),
     Level(Channel, u8),
     Mute(Channel, bool),
     ChatMix(ChatMix),
@@ -134,6 +140,8 @@ pub enum MixCmd {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     Master,
+    /// Botón de silencio del general (Mezcla).
+    MasterMute,
     Fader(usize),
     Mute(usize),
     Crossfader,
@@ -150,7 +158,10 @@ pub(crate) enum Control {
 impl Control {
     /// Necesita la base para hacer algo.
     pub(crate) fn needs_dac(self) -> bool {
-        matches!(self, Self::Master | Self::Crossfader | Self::Mic)
+        matches!(
+            self,
+            Self::Master | Self::MasterMute | Self::Crossfader | Self::Mic
+        )
     }
 }
 
@@ -267,7 +278,9 @@ impl Model {
             return !self.state.apps[i].is_empty();
         }
         !c.needs_dac()
-            || (self.connected() && (c != Control::Master || self.state.master.is_some()))
+            || (self.connected()
+                && (!matches!(c, Control::Master | Control::MasterMute)
+                    || self.state.master.is_some()))
     }
 
     // Apps marcadas y movidas de canal.
@@ -426,6 +439,12 @@ impl Model {
     pub fn press(&mut self, c: Control) -> bool {
         match c {
             Control::Mute(i) => self.toggle_mute(i),
+            Control::MasterMute => {
+                let muted = !self.state.master_muted;
+                self.state.master_muted = muted;
+                self.cmds.push(MixCmd::MasterMute(muted));
+                true
+            }
             Control::OpenMain => {
                 self.cmds.push(MixCmd::OpenMain);
                 true
@@ -478,7 +497,7 @@ impl Model {
             }
             Control::Fader(i) => fader_key(self.state.channels[i].level, key, shift)
                 .is_some_and(|v| self.set_level(i, v)),
-            Control::Mute(_) | Control::OpenMain | Control::AddApp(_) => {
+            Control::Mute(_) | Control::MasterMute | Control::OpenMain | Control::AddApp(_) => {
                 matches!(key, Key::Space | Key::Enter) && self.press(c)
             }
             Control::Crossfader => crossfader_key(self.pos(), key).is_some_and(|p| self.set_pos(p)),
@@ -526,7 +545,11 @@ impl Model {
                 let v = (i32::from(self.state.mic_volume.get()) + notches).clamp(1, 10);
                 self.set_mic(v as u8)
             }
-            Control::Mute(_) | Control::OpenMain | Control::Apps(_) | Control::AddApp(_) => false,
+            Control::Mute(_)
+            | Control::MasterMute
+            | Control::OpenMain
+            | Control::Apps(_)
+            | Control::AddApp(_) => false,
         }
     }
 

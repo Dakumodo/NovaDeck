@@ -866,6 +866,14 @@ impl View for Mezcla {
         self.model.hover.take().is_some()
     }
 
+    fn cancel(&mut self) {
+        self.model.drag = None;
+        self.model.hover = None;
+        self.drag_chip = None;
+        self.overflow = None;
+        self.picker = None;
+    }
+
     fn wheel(&mut self, x: f32, y: f32, notches: i32) -> bool {
         self.layout
             .wheel_target(x, y)

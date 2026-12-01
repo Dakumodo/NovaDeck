@@ -227,6 +227,7 @@ impl Core {
                 let was = std::mem::replace(&mut self.link, Link::Searching);
                 self.dac = None;
                 self.wheel_rebase = None;
+                self.firmware = Firmware::default();
                 let mut out = vec![Action::Log("DAC desconectado".into())];
                 if was == Link::Connected {
                     out.push(notify(
@@ -1199,8 +1200,10 @@ mod tests {
     #[test]
     fn desconectar_deja_el_aparato_sin_estado() {
         let mut core = con_base();
+        core.firmware.dsp = Some("0000.003.082".into());
         core.on_device(DeviceEvent::Disconnected);
         assert!(core.dac.is_none());
+        assert_eq!(core.firmware, Firmware::default()); // sin base, nada que mostrar
         assert!(core.on_ui(MixCmd::Device(brillo(4))).is_empty());
     }
 

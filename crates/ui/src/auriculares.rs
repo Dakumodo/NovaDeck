@@ -436,6 +436,12 @@ fn cup_rects(r: Rect) -> [Rect; 2] {
     icon::HEADPHONE_CUPS.map(|(x, y, w, h, _)| Rect::new(x0 + x * k, y0 + y * k, w * k, h * k))
 }
 
+/// Ajustes de ejemplo para pruebas de otros módulos.
+#[cfg(test)]
+pub(crate) fn tests_device() -> DeviceSettings {
+    tests::dispositivo()
+}
+
 // --- Sección ---------------------------------------------------------------------------
 
 pub struct Auriculares {
@@ -488,6 +494,12 @@ impl Auriculares {
 
     pub fn take_commands(&mut self) -> Vec<MixCmd> {
         std::mem::take(&mut self.cmds)
+    }
+
+    /// Barra del LED (para pruebas de la ventana).
+    #[cfg(test)]
+    pub(crate) fn led_rect(&self) -> Rect {
+        self.layout.ctrl(Ctl::MicLed)
     }
 
     fn device(&self) -> Option<DeviceSettings> {
@@ -842,6 +854,12 @@ impl View for Auriculares {
         self.drag.take().is_some()
     }
 
+    fn cancel(&mut self) {
+        self.drag = None;
+        self.menu = None;
+        self.hover = None;
+    }
+
     fn mouse_leave(&mut self) -> bool {
         self.hover.take().is_some()
     }
@@ -921,7 +939,7 @@ mod tests {
     use super::*;
     use crate::mezcla::PREFERRED;
 
-    fn dispositivo() -> DeviceSettings {
+    pub(super) fn dispositivo() -> DeviceSettings {
         DeviceSettings {
             ambient: AmbientMode::Off,
             transparency: Transparency::clamped(5),

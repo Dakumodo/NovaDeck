@@ -128,6 +128,9 @@ pub trait View {
     }
     /// La ventana se va a mostrar (el panel, cada vez que se abre).
     fn shown(&mut self) {}
+    /// Deja de verse (p. ej. se cambia de sección): soltar arrastres y cerrar menús,
+    /// para que nada quede a medias al volver.
+    fn cancel(&mut self) {}
     /// Windows se apaga o cierra la sesión: después de esto el proceso termina sin
     /// volver de [`run`]. Último momento para dejarlo todo en orden.
     fn end_session(&mut self) {}

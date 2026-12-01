@@ -77,6 +77,8 @@ impl Principal {
         if i == self.active || !SECTION_ENABLED[i] {
             return false;
         }
+        // La sección que se deja no puede quedar con un arrastre o un menú a medias.
+        self.section().cancel();
         self.active = i;
         self.cmds.push(MixCmd::ShowSection(SECTION_NAMES[i]));
         true
@@ -258,6 +260,22 @@ mod tests {
         p.key(Key::NextSection, true);
         assert_eq!(p.active, 2);
         assert_eq!(Principal::new(conectado(), "auriculares").active, 2);
+    }
+
+    #[test]
+    fn cambiar_de_seccion_a_mitad_de_un_arrastre_lo_suelta() {
+        let mut st = conectado();
+        st.device = Some(crate::auriculares::tests_device());
+        let mut p = Principal::new(st, "auriculares");
+        p.resize(1040.0, 646.0);
+        let led = p.auriculares.led_rect();
+        p.mouse_down(led.x, led.center_y());
+        p.take_commands();
+        p.key(Key::NextSection, false); // a Mezcla con el botón aún pulsado
+        p.key(Key::NextSection, false); // y de vuelta
+        p.take_commands();
+        p.mouse_move(led.right(), led.center_y());
+        assert!(p.take_commands().is_empty());
     }
 
     #[test]

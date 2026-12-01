@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::auriculares::Auriculares;
 use crate::mezcla::{MINIMUM, Mezcla, MixCmd, MixState, PREFERRED, zoom_for};
 use crate::sidebar::{self, NAV_ITEMS, SidebarLayout};
 use crate::theme::BG;
@@ -17,11 +18,12 @@ const SECTION_NAMES: [&str; NAV_ITEMS.len()] = [
     "ajustes",
 ];
 /// Secciones que ya existen; las demás salen atenuadas y no responden.
-const SECTION_ENABLED: [bool; NAV_ITEMS.len()] = [true, false, false, false, false];
+const SECTION_ENABLED: [bool; NAV_ITEMS.len()] = [true, false, true, false, false];
 
 /// La ventana principal.
 pub struct Principal {
     mezcla: Mezcla,
+    auriculares: Auriculares,
     side: SidebarLayout,
     /// Entrada de la barra abierta.
     active: usize,
@@ -41,6 +43,7 @@ impl Principal {
             .unwrap_or(0);
         Self {
             mezcla: Mezcla::new(state.clone()),
+            auriculares: Auriculares::new(state.clone()),
             side: SidebarLayout::new(PREFERRED.0, PREFERRED.1),
             active,
             hover: None,
@@ -57,14 +60,16 @@ impl Principal {
     pub fn set_state(&mut self, new: MixState) -> bool {
         let side = new != self.state;
         self.state = new.clone();
-        let section = self.mezcla.set_state(new);
-        side || section
+        let a = self.mezcla.set_state(new.clone());
+        let b = self.auriculares.set_state(new);
+        side || a || b
     }
 
     /// Órdenes pendientes: las de la barra y las de las secciones, en orden.
     pub fn take_commands(&mut self) -> Vec<MixCmd> {
         let mut out = std::mem::take(&mut self.cmds);
         out.extend(self.mezcla.take_commands());
+        out.extend(self.auriculares.take_commands());
         out
     }
 
@@ -79,7 +84,10 @@ impl Principal {
 
     /// La sección abierta como vista.
     fn section(&mut self) -> &mut dyn View {
-        &mut self.mezcla
+        match SECTION_NAMES[self.active] {
+            "auriculares" => &mut self.auriculares,
+            _ => &mut self.mezcla,
+        }
     }
 }
 
@@ -104,6 +112,7 @@ impl View for Principal {
         let (w, h) = (width.max(MINIMUM.0), height.max(MINIMUM.1));
         self.side = SidebarLayout::new(w, h);
         self.mezcla.resize(width, height);
+        self.auriculares.resize(width, height);
     }
 
     fn paint(&mut self, c: &Canvas<'_>, width: f32, height: f32) {
@@ -214,6 +223,7 @@ mod tests {
 
     #[test]
     fn ctrl_tab_solo_recorre_las_secciones_que_existen() {
+        // Con más de una sección lo cubre `abrir_auriculares_por_la_barra_y_con_ctrl_tab`.
         let mut p = principal();
         let antes = p.active;
         p.key(Key::NextSection, false);
@@ -234,6 +244,20 @@ mod tests {
         let b = m.mute_button_rect(0);
         p.mouse_down(b.center_x(), b.center_y());
         assert_eq!(p.take_commands(), [MixCmd::Mute(Channel::Game, true)]);
+    }
+
+    #[test]
+    fn abrir_auriculares_por_la_barra_y_con_ctrl_tab() {
+        let mut p = principal();
+        clic_en(&mut p, 2);
+        assert_eq!(p.active, 2);
+        assert_eq!(p.take_commands(), [MixCmd::ShowSection("auriculares")]);
+        p.key(Key::NextSection, false);
+        assert_eq!(p.active, 0);
+        assert_eq!(p.take_commands(), [MixCmd::ShowSection("mezcla")]);
+        p.key(Key::NextSection, true);
+        assert_eq!(p.active, 2);
+        assert_eq!(Principal::new(conectado(), "auriculares").active, 2);
     }
 
     #[test]

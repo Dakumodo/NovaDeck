@@ -13,8 +13,8 @@
 //!   [`panel`] (panel de la bandeja, etapa 1b).
 
 mod appicon;
+pub mod auriculares;
 mod autostart;
-#[allow(dead_code)] // provisional: la sección Auriculares usa el resto (tarea 7)
 mod controls;
 pub mod device;
 mod filedlg;

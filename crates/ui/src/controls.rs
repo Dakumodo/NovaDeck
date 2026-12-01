@@ -198,15 +198,6 @@ pub(crate) fn paint_dropdown(c: &Canvas<'_>, r: Rect, text: &str, enabled: bool,
     );
 }
 
-/// Ancho de un botón de desplegable que quepa su opción más larga.
-pub(crate) fn dropdown_width(c: &Canvas<'_>, options: &[&str]) -> f32 {
-    let widest = options
-        .iter()
-        .map(|o| c.text_width(o, Font::Small))
-        .fold(0.0, f32::max);
-    widest + 10.0 + 30.0
-}
-
 /// Menú abierto de un desplegable.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Menu {

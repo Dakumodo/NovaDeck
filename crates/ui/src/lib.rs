@@ -17,6 +17,7 @@ pub mod auriculares;
 mod autostart;
 mod controls;
 pub mod device;
+pub mod ecualizador;
 mod filedlg;
 pub mod geom;
 mod gfx;

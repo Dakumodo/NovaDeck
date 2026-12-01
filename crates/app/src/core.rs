@@ -76,7 +76,27 @@ pub struct Core {
     /// General silenciado desde NovaDeck: el volumen que había, para devolverlo. El DAC
     /// no tiene comando de silencio; se le manda el mínimo.
     master_saved: Option<HeadphoneVolume>,
+    /// Giro de la rueda que empezó en silencio: mientras dure, el DAC sigue mandando su
+    /// propia cuenta desde el mínimo y se traduce a "lo guardado + lo subido".
+    wheel_rebase: Option<Rebase>,
 }
+
+/// Traducción de un giro que empezó en silencio (valores crudos; la escala va invertida).
+#[derive(Clone, Copy, Debug)]
+struct Rebase {
+    /// Lo que hay que restar a lo que dice el DAC: mínimo − guardado.
+    offset: u8,
+    /// Último valor que mandó el DAC en este giro.
+    last_dac: u8,
+    /// Último valor que le escribió NovaDeck.
+    last_target: u8,
+}
+
+/// Un clic que salta más que esto respecto al anterior ya no es el mismo giro.
+const WHEEL_STEP_MAX: u8 = 5;
+/// En silencio, solo cuenta como "subir desde el mínimo" un valor así de cerca de él;
+/// más lejos, el DAC no estaba en el mínimo y el valor se toma tal cual.
+const WHEEL_FROM_SILENT_MAX: u8 = 8;
 
 /// Lo que se manda al DAC para silenciar el general: su escalón más bajo (0 %).
 const MASTER_SILENT: HeadphoneVolume = HeadphoneVolume::MIN;
@@ -94,6 +114,7 @@ impl Core {
             was_connected: false,
             first_run,
             master_saved: None,
+            wheel_rebase: None,
         }
     }
 
@@ -156,6 +177,7 @@ impl Core {
             DeviceEvent::Disconnected => {
                 let was = std::mem::replace(&mut self.link, Link::Searching);
                 self.dac = None;
+                self.wheel_rebase = None;
                 let mut out = vec![Action::Log("DAC desconectado".into())];
                 if was == Link::Connected {
                     out.push(notify(
@@ -246,19 +268,7 @@ impl Core {
             }
             // El master no se guarda nunca: solo se muestra.
             Setting::HeadphoneVolume(v) => {
-                let mut v = v;
-                // En silencio, el mínimo es el eco de lo que mandó NovaDeck. Otro valor es
-                // la rueda subiendo desde el mínimo: se quita el silencio y se vuelve al
-                // volumen que había más lo que se subió (Jose, 2026-12-01).
-                if v != MASTER_SILENT
-                    && let Some(saved) = self.master_saved.take()
-                {
-                    let up = MASTER_SILENT.get() - v.get();
-                    v = HeadphoneVolume::clamped(saved.get().saturating_sub(up));
-                    if self.dac.is_some() {
-                        out.push(Action::Dac(Setting::HeadphoneVolume(v)));
-                    }
-                }
+                let v = self.wheel_value(v, out);
                 if let Some(d) = &mut self.dac {
                     d.master = v;
                 }
@@ -286,12 +296,14 @@ impl Core {
             MixCmd::Master(v) => {
                 if let Some(d) = &mut self.dac {
                     self.master_saved = None; // mover el medidor quita el silencio
+                    self.wheel_rebase = None;
                     if replace(&mut d.master, v) {
                         out.push(Action::Dac(Setting::HeadphoneVolume(v)));
                     }
                 }
             }
             MixCmd::MasterMute(mute) => {
+                self.wheel_rebase = None;
                 if let Some(d) = &mut self.dac {
                     let target = match (mute, self.master_saved) {
                         (true, None) => {
@@ -364,6 +376,48 @@ impl Core {
         } else {
             vec![Action::Save]
         }
+    }
+
+    /// Valor de la rueda que manda el DAC, visto desde el silencio del general (Jose,
+    /// 2026-12-01): si el giro empezó en silencio, vuelve a lo guardado más lo subido.
+    /// Durante el giro el DAC sigue mandando su propia cuenta desde el mínimo aunque se le
+    /// haya escrito otro valor, así que cada clic se traduce y se escribe, hasta que el
+    /// DAC confirma el último valor escrito o llega un salto que ya no es ese giro.
+    fn wheel_value(&mut self, v: HeadphoneVolume, out: &mut Vec<Action>) -> HeadphoneVolume {
+        let raw = v.get();
+        let start = match (self.wheel_rebase, self.master_saved) {
+            (Some(r), _) => {
+                if raw == r.last_target || raw.abs_diff(r.last_dac) > WHEEL_STEP_MAX {
+                    self.wheel_rebase = None; // el DAC ya va por su cuenta desde nuestro valor
+                    return v;
+                }
+                r
+            }
+            // El mínimo en silencio es el eco de lo que mandó NovaDeck.
+            (None, Some(_)) if v == MASTER_SILENT => return v,
+            (None, Some(saved)) => {
+                self.master_saved = None;
+                if MASTER_SILENT.get() - raw > WHEEL_FROM_SILENT_MAX {
+                    return v; // no venía del mínimo: tal cual, sin saltar al máximo
+                }
+                Rebase {
+                    offset: MASTER_SILENT.get() - saved.get(),
+                    last_dac: MASTER_SILENT.get(),
+                    last_target: u8::MAX,
+                }
+            }
+            (None, None) => return v,
+        };
+        let target = HeadphoneVolume::clamped(raw.saturating_sub(start.offset));
+        if target.get() != start.last_target && self.dac.is_some() {
+            out.push(Action::Dac(Setting::HeadphoneVolume(target)));
+        }
+        self.wheel_rebase = Some(Rebase {
+            last_dac: raw,
+            last_target: target.get(),
+            ..start
+        });
+        target
     }
 
     /// El usuario eligió `path` (o solo el nombre del exe) con el botón "+" de `channel`.
@@ -872,5 +926,51 @@ mod tests {
         assert!(core.on_shutdown().is_empty());
         core.on_ui(MixCmd::MasterMute(true));
         assert_eq!(core.on_shutdown(), [vol(20)]);
+    }
+
+    fn ruedas(core: &mut Core, raws: &[u8]) -> Vec<Action> {
+        raws.iter()
+            .flat_map(|&r| {
+                core.on_device(evento(Setting::HeadphoneVolume(HeadphoneVolume::clamped(
+                    r,
+                ))))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn giro_rapido_en_silencio_sigue_sumando_sobre_lo_guardado() {
+        // Secuencia real (log del 2026-12-01): guardado 23, el DAC manda 53, 51, 50, 48
+        // desde su propia cuenta aunque ya se le escribió 20.
+        let mut core = conectado(23);
+        core.on_ui(MixCmd::MasterMute(true));
+        assert_eq!(
+            ruedas(&mut core, &[53, 51, 50, 48]),
+            [vol(20), vol(18), vol(17), vol(15)]
+        );
+        assert_eq!(core.dac.unwrap().master.get(), 15);
+        // El DAC confirma nuestro valor: fin del giro; lo que siga es normal.
+        assert!(ruedas(&mut core, &[15, 14]).is_empty());
+        assert_eq!(core.dac.unwrap().master.get(), 14);
+    }
+
+    #[test]
+    fn sin_confirmacion_un_salto_termina_el_giro() {
+        let mut core = conectado(23);
+        core.on_ui(MixCmd::MasterMute(true));
+        ruedas(&mut core, &[55, 54]); // escribe 22 y 21
+        // El DAC ya está en 21 sin haberlo dicho; el siguiente clic llega desde ahí.
+        assert!(ruedas(&mut core, &[20]).is_empty());
+        assert_eq!(core.dac.unwrap().master.get(), 20);
+    }
+
+    #[test]
+    fn un_valor_lejos_del_minimo_en_silencio_no_salta_al_maximo() {
+        // El DAC no había llegado al mínimo: el valor se toma tal cual.
+        let mut core = conectado(20);
+        core.on_ui(MixCmd::MasterMute(true));
+        assert!(ruedas(&mut core, &[19]).is_empty());
+        assert!(!core.master_muted());
+        assert_eq!(core.dac.unwrap().master.get(), 19);
     }
 }

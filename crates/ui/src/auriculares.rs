@@ -162,8 +162,12 @@ const ROW_INLINE: f32 = 40.0;
 const ROW_STACKED: f32 = 50.0;
 /// Alto de la tarjeta de baterías (dos baterías y la fila del firmware).
 const BATTERY_H: f32 = CARD_PAD + 2.0 * 36.0 + FIRMWARE_ROW_H + 10.0;
-/// Tope de la franja de arriba (ilustración y ambiente): lo que sobre, margen.
-const BAND_A_MAX: f32 = 230.0;
+/// Alto máximo del mosaico: en ventanas muy altas, lo que sobre queda de margen.
+const BLOCK_MAX_H: f32 = 640.0;
+/// Peso de cada fila del mosaico al repartir el alto que sobra (arriba, la más usada).
+const ROW_WEIGHTS: [f32; 3] = [1.25, 1.0, 1.15];
+/// Alto mínimo de la figura de los auriculares.
+const ILLUS_MIN_H: f32 = 110.0;
 /// Tarjetas más estrechas que esto ponen la etiqueta encima del control.
 const INLINE_MIN_W: f32 = 230.0;
 const BLOCK_MAX_W: f32 = 1100.0;
@@ -280,43 +284,45 @@ impl Layout {
             height - 44.0,
         );
         let bw = avail.w.min(BLOCK_MAX_W);
-        let left_w = (bw * 0.33).clamp(190.0, 320.0);
-        let right_w = bw - left_w - GAP;
-        let left_stacked = left_w < INLINE_MIN_W;
-        let cw = (right_w - GAP) / 2.0;
-        let stacked = cw < INLINE_MIN_W;
-        let step = |st: bool| if st { ROW_STACKED } else { ROW_INLINE };
-
-        // Tres franjas compartidas por las dos columnas, para que todo quede alineado:
-        // A ilustración | ambiente, B baterías | micro + salida, C pantalla | BT + conexión.
-        // B y C miden lo que piden; A se queda el resto (con tope) y el bloque se centra.
-        let h_b = BATTERY_H.max(card_h_step(2, step(stacked)));
-        let h_c = card_h_step(3, step(left_stacked)).max(card_h_step(3, step(stacked)));
-        let h_a = (avail.h - h_b - h_c - 2.0 * GAP).clamp(AMBIENT_H, BAND_A_MAX);
-        let bh = (h_a + h_b + h_c + 2.0 * GAP).min(avail.h);
+        // Mosaico de 3 columnas iguales (maqueta A, Jose 2026-12-01):
+        //   [aparato] [ambiente  ambiente]
+        //   [aparato] [micro]    [salida]
+        //   [bluetooth] [conexión] [pantalla]
+        let col_w = (bw - 2.0 * GAP) / 3.0;
+        let stacked = col_w < INLINE_MIN_W;
+        let step = if stacked { ROW_STACKED } else { ROW_INLINE };
+        // Lo mínimo de cada fila; lo que sobre se reparte según su peso (la de arriba,
+        // la más usada, se lleva más), con tope para que nada quede desperdigado.
+        let min_1 = AMBIENT_H.max(ILLUS_MIN_H + BATTERY_H - card_h_step(2, step) - GAP);
+        let mins = [min_1, card_h_step(2, step), card_h_step(3, step)];
+        let fixed = mins.iter().sum::<f32>() + 2.0 * GAP;
+        let total = avail.h.min(BLOCK_MAX_H).max(fixed.min(avail.h));
+        let extra = (total - fixed).max(0.0);
+        let weight_sum: f32 = ROW_WEIGHTS.iter().sum();
+        let [h1, h2, h3] = std::array::from_fn(|i| mins[i] + extra * ROW_WEIGHTS[i] / weight_sum);
+        let bh = h1 + h2 + h3 + 2.0 * GAP;
         let block = Rect::new(
             avail.x + (avail.w - bw) / 2.0,
-            avail.y + (avail.h - bh) / 2.0,
+            avail.y + ((avail.h - bh) / 2.0).max(0.0),
             bw,
             bh,
         );
-        let (y_a, y_b) = (block.y, block.y + h_a + GAP);
-        let y_c = y_b + h_b + GAP;
-        let (lx, rx) = (block.x, block.x + left_w + GAP);
+        let col = |i: usize| block.x + i as f32 * (col_w + GAP);
+        let (y1, y2) = (block.y, block.y + h1 + GAP);
+        let y3 = y2 + h2 + GAP;
 
-        let illus = Rect::new(lx, y_a, left_w, h_a);
-        let battery = Rect::new(lx, y_b, left_w, h_b);
-        // Contenido de las baterías centrado en su franja.
-        let battery_body = Rect::new(lx, y_b + (h_b - BATTERY_H) / 2.0, left_w, BATTERY_H);
+        // Aparato: una tarjeta de dos filas; figura arriba, baterías y firmware abajo.
+        let battery = Rect::new(col(0), y1, col_w, h1 + GAP + h2);
+        let battery_body = Rect::new(battery.x, battery.bottom() - BATTERY_H, col_w, BATTERY_H);
+        let illus = Rect::new(battery.x, battery.y, col_w, battery.h - BATTERY_H);
         let firmware = Rect::new(
-            lx + CARD_PAD,
+            battery.x + CARD_PAD,
             battery_body.y + CARD_PAD + 2.0 * 36.0,
-            left_w - 2.0 * CARD_PAD,
+            col_w - 2.0 * CARD_PAD,
             FIRMWARE_ROW_H,
         );
-        let screen = Rect::new(lx, y_c, left_w, h_c);
 
-        let ambient = Rect::new(rx, y_a, right_w, h_a);
+        let ambient = Rect::new(col(1), y1, 2.0 * col_w + GAP, h1);
         // Selector y nivel centrados bajo el título.
         let body_top = ambient.y + CARD_PAD + TITLE_H;
         let body_h = ambient.bottom() - 10.0 - body_top;
@@ -339,10 +345,12 @@ impl Layout {
                 6.0,
             ),
         };
-        let micro = Rect::new(rx, y_b, cw, h_b);
-        let salida = Rect::new(rx + cw + GAP, y_b, cw, h_b);
-        let bt = Rect::new(rx, y_c, cw, h_c);
-        let conexion = Rect::new(rx + cw + GAP, y_c, cw, h_c);
+        let micro = Rect::new(col(1), y2, col_w, h2);
+        let salida = Rect::new(col(2), y2, col_w, h2);
+        let bt = Rect::new(col(0), y3, col_w, h3);
+        let conexion = Rect::new(col(1), y3, col_w, h3);
+        let screen = Rect::new(col(2), y3, col_w, h3);
+        let left_stacked = stacked;
 
         let mut rows = Vec::new();
         rows.extend(card_rows(
@@ -642,8 +650,8 @@ impl View for Auriculares {
         let d = self.device();
         let on = d.is_some();
 
-        // Ilustración.
-        c.fill(l.illus, 16.0, SURFACE);
+        // Tarjeta del aparato: figura arriba, baterías y firmware abajo.
+        c.fill(l.battery, 16.0, SURFACE);
         let s = (l.illus.w.min(l.illus.h) * 0.5).max(0.0);
         if s > 8.0 {
             let cy = l.illus.center_y() - if on { 0.0 } else { 10.0 };
@@ -672,7 +680,6 @@ impl View for Auriculares {
         }
 
         // Baterías y firmware.
-        c.fill(l.battery, 16.0, SURFACE);
         let x = l.battery.x + CARD_PAD;
         let w = l.battery.w - 2.0 * CARD_PAD;
         let headset = self
@@ -1029,7 +1036,9 @@ mod tests {
                 let l = Layout::new(w, h);
                 let _ = open;
                 let area = SidebarLayout::new(w, h).content();
-                let mut cajas = vec![l.illus, l.battery, l.ambient];
+                // El aparato es una sola tarjeta (`battery`) que contiene la figura.
+                assert!(l.battery.contains(l.illus.x, l.illus.y));
+                let mut cajas = vec![l.battery, l.ambient];
                 cajas.extend(l.cards.iter().map(|&(_, r)| r));
                 for r in &cajas {
                     assert!(
@@ -1072,22 +1081,24 @@ mod tests {
     fn las_dos_columnas_acaban_a_la_misma_altura() {
         for (w, h) in [MINIMUM, PREFERRED, (1366.0, 700.0), (2560.0, 1380.0)] {
             let l = Layout::new(w, h);
-            let izquierda = l.cards[0].1.bottom(); // pantalla del DAC
-            let derecha = l.cards[4].1.bottom(); // conexión
+            // Mosaico alineado: la fila de abajo acaba igual en las tres columnas, el
+            // aparato acaba donde micro y salida, y arriba empiezan juntos.
+            let abajo: Vec<f32> = [0, 3, 4].iter().map(|&i| l.cards[i].1.bottom()).collect();
             assert!(
-                (izquierda - derecha).abs() < 0.5,
-                "{w}x{h}: {izquierda} vs {derecha}"
+                abajo.iter().all(|b| (b - abajo[0]).abs() < 0.5),
+                "{w}x{h}: {abajo:?}"
             );
             assert!(
-                (l.illus.y - l.ambient.y).abs() < 0.5,
+                (l.battery.bottom() - l.cards[1].1.bottom()).abs() < 0.5,
+                "{w}x{h}"
+            );
+            assert!(
+                (l.battery.y - l.ambient.y).abs() < 0.5,
                 "{w}x{h}: arriba también"
             );
             // Las filas no quedan desperdigadas: con tope por fila.
             for card in [l.cards[1].1, l.cards[3].1] {
-                assert!(
-                    card.h <= card_h_step(3, ROW_STACKED) + 0.5,
-                    "{w}x{h}: {card:?}"
-                );
+                assert!(card.h <= card_h_step(3, 64.0) + 0.5, "{w}x{h}: {card:?}");
             }
         }
     }

@@ -1,4 +1,4 @@
-//! Colores del diseño B "Consola de mezcla" (lienzo de propuestas).
+//! Colores del diseño B "Consola de mezcla".
 
 #![forbid(unsafe_code)]
 

@@ -12,7 +12,12 @@
 
 use mixer::Channel;
 
-use crate::controls::{CARD_MARGIN, CARD_MIN_W, CARD_PAD, paint_card, rows_in, rows_in_card};
+use protocol::Setting;
+use protocol::values::{EQ_PRESET_NAMES, EqPreset};
+
+use crate::controls::{
+    CARD_MARGIN, CARD_MIN_W, CARD_PAD, Menu, MenuKey, paint_card, rows_in, rows_in_card,
+};
 use crate::geom::Rect;
 use crate::icon::{self, Icon};
 use crate::model::{
@@ -27,7 +32,7 @@ use crate::widgets::{CROSSFADER_MAX, crossfader_pos_at, crossfader_x, fader_leve
 use crate::{Align, Canvas, Font, Key, View};
 
 pub use crate::model::{
-    AppChip, DacLink, DeviceSettings, Firmware, MixCmd, MixState, channel_name,
+    AppChip, AppCmd, AppSettings, DacLink, DeviceSettings, Firmware, MixCmd, MixState, channel_name,
 };
 
 /// Orden de Tab: general (y su silencio), cada canal (fader, silencio, sus apps y "+"),
@@ -61,7 +66,10 @@ const DRAG_THRESHOLD: f32 = 4.0;
 
 // --- Distribución -------------------------------------------------------------------
 
-pub(crate) const PREFERRED: (f32, f32) = (1040.0, 646.0);
+/// 650 de alto: lo que pide Auriculares con el Stream Mix en la tarjeta Salida.
+pub(crate) const PREFERRED: (f32, f32) = (1040.0, 650.0);
+/// Tamaño de diseño de la consola, la base del zoom.
+const DESIGN: (f32, f32) = (1040.0, 646.0);
 /// En ventanas mayores que el diseño todo crece en proporción, en escalones (pocas
 /// cachés de texto distintas) y hasta este máximo.
 const ZOOM_STEP: f32 = 0.125;
@@ -72,10 +80,10 @@ const ZOOM_FILL: f32 = 0.8;
 
 /// Zoom para un área de `width`×`height`: lo que cabe del diseño, a escalones.
 pub(crate) fn zoom_for(width: f32, height: f32) -> f32 {
-    let fit = (width / PREFERRED.0).min(height / PREFERRED.1) * ZOOM_FILL;
+    let fit = (width / DESIGN.0).min(height / DESIGN.1) * ZOOM_FILL;
     ((fit / ZOOM_STEP).floor() * ZOOM_STEP).clamp(1.0, MAX_ZOOM)
 }
-pub(crate) const MINIMUM: (f32, f32) = (660.0, 540.0);
+pub(crate) const MINIMUM: (f32, f32) = (660.0, 650.0);
 const GAP: f32 = 14.0;
 const HEADER_H: f32 = 50.0;
 const BOTTOM_H: f32 = 104.0;
@@ -511,6 +519,18 @@ pub struct Mezcla {
     overflow: Option<usize>,
     /// Lista de apps abiertas del botón "+", si está abierta.
     picker: Option<Picker>,
+    /// Píldoras de la cabecera tal como se dibujaron (dependen del ancho del texto).
+    pills: [Option<Rect>; 2],
+    /// Lista abierta desde una píldora de la cabecera.
+    pill_menu: Option<(Pill, Menu)>,
+    pill_hover: Option<Pill>,
+}
+
+/// Píldoras de la cabecera: se pulsan para cambiar de perfil o de ecualización.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pill {
+    Profile = 0,
+    Eq = 1,
 }
 
 /// Lista de apps abiertas para el canal `i`; `sel` = fila marcada (ratón o teclado).
@@ -529,6 +549,63 @@ impl Mezcla {
             drag_chip: None,
             overflow: None,
             picker: None,
+            pills: [None; 2],
+            pill_menu: None,
+            pill_hover: None,
+        }
+    }
+
+    fn window(&self) -> Rect {
+        Rect::new(0.0, 0.0, self.layout.width, self.layout.height)
+    }
+
+    /// Píldora bajo `(x, y)` que se puede pulsar (la del EQ solo con la base).
+    fn pill_at(&self, x: f32, y: f32) -> Option<Pill> {
+        [Pill::Profile, Pill::Eq].into_iter().find(|&p| {
+            self.pills[p as usize].is_some_and(|r| r.contains(x, y))
+                && (p == Pill::Profile || self.model.connected())
+        })
+    }
+
+    /// Abre la lista de la píldora `p` con lo actual marcado.
+    fn open_pill(&mut self, p: Pill) {
+        let Some(anchor) = self.pills[p as usize] else {
+            return;
+        };
+        let s = &self.model.state;
+        let (options, sel) = match p {
+            Pill::Profile => (
+                s.profiles.clone(),
+                s.profiles.iter().position(|n| *n == s.profile).unwrap_or(0),
+            ),
+            Pill::Eq => (
+                EQ_PRESET_NAMES.iter().map(|n| n.to_string()).collect(),
+                usize::from(s.eq_preset.get()),
+            ),
+        };
+        if options.is_empty() {
+            return;
+        }
+        self.pill_menu = Some((p, Menu::new(options, sel, anchor)));
+    }
+
+    /// Elige la opción `i` de la lista abierta y la cierra.
+    fn choose_pill(&mut self, i: usize) {
+        let Some((p, menu)) = self.pill_menu.take() else {
+            return;
+        };
+        let s = &self.model.state;
+        let cmd = match p {
+            Pill::Profile => menu
+                .options
+                .get(i)
+                .filter(|n| **n != s.profile)
+                .map(|n| MixCmd::LoadProfile(n.clone())),
+            Pill::Eq => (i < EQ_PRESET_NAMES.len() && i != usize::from(s.eq_preset.get()))
+                .then(|| MixCmd::Device(Setting::EqPreset(EqPreset::clamped(i as u8)))),
+        };
+        if let Some(cmd) = cmd {
+            self.model.push(cmd);
         }
     }
 
@@ -767,7 +844,7 @@ impl View for Mezcla {
     }
 
     fn paint(&mut self, c: &Canvas<'_>, _width: f32, _height: f32) {
-        self.paint_header(c);
+        self.pills = self.paint_header(c);
         self.paint_master(c);
         for i in 0..4 {
             self.paint_channel(c, i);
@@ -782,9 +859,35 @@ impl View for Mezcla {
         self.paint_overflow(c);
         self.paint_picker(c);
         self.paint_chip_drag(c);
+        if let Some((p, menu)) = &self.pill_menu {
+            let s = &self.model.state;
+            let current = match p {
+                Pill::Profile => s.profiles.iter().position(|n| *n == s.profile),
+                Pill::Eq => Some(usize::from(s.eq_preset.get())),
+            };
+            menu.paint(c, self.window(), current);
+        }
     }
 
     fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        // Lista de una píldora abierta: dentro, elegir; fuera (o en su píldora), cerrar.
+        if let Some((p, menu)) = &self.pill_menu {
+            let p = *p;
+            if let Some(i) = menu.row_at(self.window(), x, y) {
+                self.choose_pill(i);
+                return true;
+            }
+            self.pill_menu = None;
+            if self.pill_at(x, y) == Some(p) {
+                return true;
+            }
+        }
+        if let Some(p) = self.pill_at(x, y) {
+            self.picker = None;
+            self.overflow = None;
+            self.open_pill(p);
+            return true;
+        }
         // Lista del "+" abierta: dentro, elegir; fuera, se cierra y el clic sigue.
         if self.picker.is_some() {
             if let Some(row) = self.picker_rows().iter().position(|r| r.contains(x, y)) {
@@ -828,6 +931,16 @@ impl View for Mezcla {
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some((_, menu)) = &self.pill_menu {
+            let row = menu.row_at(self.window(), x, y);
+            if let (Some(row), Some((_, menu))) = (row, &mut self.pill_menu)
+                && menu.sel != row
+            {
+                menu.sel = row;
+                return true;
+            }
+            return false;
+        }
         if self.picker.is_some() {
             let row = self.picker_rows().iter().position(|r| r.contains(x, y));
             if let (Some(row), Some(p)) = (row, &mut self.picker)
@@ -846,9 +959,12 @@ impl View for Mezcla {
         if let Some(ctl) = self.model.drag {
             return self.pointer(ctl, x, y);
         }
+        let pill = self.pill_at(x, y);
+        let pill_changed = pill != self.pill_hover;
+        self.pill_hover = pill;
         let hover = self.layout.hit(x, y).filter(|&c| self.model.enabled(c));
         if hover == self.model.hover {
-            return false;
+            return pill_changed;
         }
         self.model.hover = hover;
         true
@@ -863,7 +979,8 @@ impl View for Mezcla {
     }
 
     fn mouse_leave(&mut self) -> bool {
-        self.model.hover.take().is_some()
+        let pill = self.pill_hover.take().is_some();
+        self.model.hover.take().is_some() || pill
     }
 
     fn cancel(&mut self) {
@@ -872,6 +989,7 @@ impl View for Mezcla {
         self.drag_chip = None;
         self.overflow = None;
         self.picker = None;
+        self.pill_menu = None;
     }
 
     fn wheel(&mut self, x: f32, y: f32, notches: i32) -> bool {
@@ -882,6 +1000,15 @@ impl View for Mezcla {
     }
 
     fn key(&mut self, key: Key, shift: bool) -> bool {
+        if let Some((_, menu)) = &mut self.pill_menu {
+            match menu.key(key) {
+                MenuKey::Chosen(i) => self.choose_pill(i),
+                MenuKey::Closed => self.pill_menu = None,
+                MenuKey::Moved => {}
+                MenuKey::Ignored => return false,
+            }
+            return true;
+        }
         if self.picker.is_some() {
             return self.picker_key(key);
         }
@@ -935,7 +1062,11 @@ impl Mezcla {
         }
     }
 
-    fn paint_header(&self, c: &Canvas<'_>) {
+    /// Devuelve dónde quedaron las píldoras de perfil y de EQ (si caben).
+    fn paint_header(&self, c: &Canvas<'_>) -> [Option<Rect>; 2] {
+        let mut pills = [None; 2];
+        let open = self.pill_menu.as_ref().map(|(p, _)| *p);
+        let hover = |p: Pill| open == Some(p) || self.pill_hover == Some(p);
         let m = self.layout.main;
         // Título a la altura de las píldoras (sin subtítulo: Jose ya conoce la app).
         let cy = m.y + 24.0;
@@ -955,8 +1086,10 @@ impl Mezcla {
         let eq_w = 14.0 + 16.0 + 8.0 + c.text_width(eq, Font::Body) + 14.0;
         if right - eq_w >= free_x {
             let r = Rect::new(right - eq_w, cy - 19.0, eq_w, 38.0);
-            c.fill(r, 19.0, SURFACE);
+            let lit = self.model.connected() && hover(Pill::Eq);
+            c.fill(r, 19.0, if lit { RAISED } else { SURFACE });
             c.stroke(r, 19.0, 1.0, BORDER);
+            pills[Pill::Eq as usize] = Some(r);
             c.icon(
                 &icon::EQUALIZER,
                 Rect::centered(r.x + 22.0, cy, 16.0, 16.0),
@@ -975,8 +1108,10 @@ impl Mezcla {
         let p_w = 6.0 + 26.0 + 8.0 + c.text_width(name, Font::Label) + 14.0;
         if !name.is_empty() && right - p_w >= free_x {
             let r = Rect::new(right - p_w, cy - 19.0, p_w, 38.0);
-            c.fill(r, 19.0, SURFACE);
+            let lit = hover(Pill::Profile);
+            c.fill(r, 19.0, if lit { RAISED } else { SURFACE });
             c.stroke(r, 19.0, 1.0, BORDER);
+            pills[Pill::Profile as usize] = Some(r);
             let avatar = Rect::centered(r.x + 19.0, cy, 26.0, 26.0);
             c.fill(avatar, 13.0, soft(ACCENT));
             let initial: String = name.chars().take(1).collect::<String>().to_uppercase();
@@ -989,6 +1124,7 @@ impl Mezcla {
                 Align::Left,
             );
         }
+        pills
     }
 
     fn paint_master(&self, c: &Canvas<'_>) {
@@ -1508,7 +1644,7 @@ mod tests {
     fn la_distribucion_se_adapta() {
         for (w, h) in [
             MINIMUM,
-            (900.0, 600.0),
+            (900.0, 700.0),
             PREFERRED,
             (1366.0, 700.0),
             (2560.0, 1380.0),
@@ -1592,8 +1728,9 @@ mod tests {
 
     #[test]
     fn filas_de_apps_segun_el_alto() {
-        assert_eq!(Layout::new(MINIMUM.0, MINIMUM.1).app_rows, 1);
-        assert!(Layout::new(PREFERRED.0, PREFERRED.1).app_rows >= 2);
+        let min = Layout::new(MINIMUM.0, MINIMUM.1).app_rows;
+        assert!(min >= 1);
+        assert!(Layout::new(PREFERRED.0, PREFERRED.1).app_rows >= min);
         assert_eq!(Layout::new(2560.0, 1380.0).app_rows, MAX_APP_ROWS);
     }
 
@@ -1788,6 +1925,75 @@ mod tests {
         }
     }
 
+    /// Mezcla con dos perfiles y las píldoras donde las dejaría la cabecera.
+    fn con_pildoras(dac: DacLink) -> Mezcla {
+        let mut st = conectado();
+        st.dac = dac;
+        st.profile = "Predeterminado".into();
+        st.profiles = vec!["Predeterminado".into(), "Juego".into()];
+        let mut m = Mezcla::new(st);
+        m.resize(PREFERRED.0, PREFERRED.1);
+        m.pills = [
+            Some(Rect::new(700.0, 20.0, 160.0, 38.0)),
+            Some(Rect::new(870.0, 20.0, 140.0, 38.0)),
+        ];
+        m
+    }
+
+    #[test]
+    fn la_pildora_del_perfil_abre_la_lista_y_cambia() {
+        let mut m = con_pildoras(DacLink::Connected);
+        let (x, y) = centro(m.pills[0].unwrap());
+        assert!(m.mouse_down(x, y));
+        let menu = &m.pill_menu.as_ref().unwrap().1;
+        assert_eq!(menu.options, ["Predeterminado", "Juego"]);
+        assert_eq!(menu.sel, 0, "marcado el activo");
+        let fila = menu.rows(m.window())[1];
+        assert!(m.mouse_down(fila.center_x(), fila.center_y()));
+        assert_eq!(m.take_commands(), [MixCmd::LoadProfile("Juego".into())]);
+        assert!(m.pill_menu.is_none());
+        // Elegir el activo no manda nada.
+        m.mouse_down(x, y);
+        m.key(Key::Enter, false);
+        assert!(m.take_commands().is_empty());
+    }
+
+    #[test]
+    fn la_pildora_del_eq_cambia_el_preset_con_teclado() {
+        let mut m = con_pildoras(DacLink::Connected);
+        let (x, y) = centro(m.pills[1].unwrap());
+        m.mouse_down(x, y);
+        assert_eq!(m.pill_menu.as_ref().unwrap().1.options.len(), 19);
+        m.key(Key::Down, false);
+        m.key(Key::Enter, false);
+        let cur = m.state().eq_preset.get();
+        assert_eq!(
+            m.take_commands(),
+            [MixCmd::Device(Setting::EqPreset(EqPreset::clamped(
+                cur + 1
+            )))]
+        );
+        // Escape cierra sin cambiar; un clic en la píldora abierta también.
+        m.mouse_down(x, y);
+        m.key(Key::Escape, false);
+        assert!(m.pill_menu.is_none());
+        m.mouse_down(x, y);
+        m.mouse_down(x, y);
+        assert!(m.pill_menu.is_none());
+        assert!(m.take_commands().is_empty());
+    }
+
+    #[test]
+    fn sin_base_el_eq_no_se_abre_pero_el_perfil_si() {
+        let mut m = con_pildoras(DacLink::Searching);
+        let (x, y) = centro(m.pills[1].unwrap());
+        m.mouse_down(x, y);
+        assert!(m.pill_menu.is_none());
+        let (x, y) = centro(m.pills[0].unwrap());
+        m.mouse_down(x, y);
+        assert!(m.pill_menu.is_some());
+    }
+
     fn assign(exe: &str, channel: Channel) -> MixCmd {
         MixCmd::Assign {
             exe: exe.into(),
@@ -1975,7 +2181,7 @@ mod tests {
     /// 12 apps en el canal `i`, en una ventana mínima: no caben todas.
     fn muchas(i: usize) -> Mezcla {
         let mut s = con_apps();
-        s.apps[i] = (0..12)
+        s.apps[i] = (0..30)
             .map(|k| AppChip::named(format!("App{k:02}")))
             .collect();
         let mut m = Mezcla::new(s);
@@ -2005,7 +2211,7 @@ mod tests {
     fn el_hueco_que_sobra_abre_las_apps_ocultas() {
         let mut m = muchas(0);
         let v = visibles(&m, 0);
-        assert!(v < 12);
+        assert!(v < 30);
         abrir(&mut m, 0);
         assert_eq!(m.overflow, Some(0));
         let (x, y) = fila(&m, 0, 0);
@@ -2141,12 +2347,13 @@ mod tests {
 
     #[test]
     fn al_agrandar_hasta_que_caben_todas_la_tarjeta_se_cierra() {
+        // A 900×650 caben tres filas de lista: cinco apps no caben.
         let mut s = con_apps();
         s.apps[0] = (0..5)
             .map(|k| AppChip::named(format!("App{k:02}")))
             .collect();
         let mut m = Mezcla::new(s);
-        m.resize(MINIMUM.0, MINIMUM.1);
+        m.resize(900.0, MINIMUM.1);
         assert!(m.hidden(0) > 0);
         abrir(&mut m, 0);
         assert_eq!(m.overflow, Some(0));

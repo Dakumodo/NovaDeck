@@ -6,6 +6,8 @@
 
 #![allow(unsafe_code)]
 
+use std::os::windows::ffi::OsStrExt;
+
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateBitmap, DeleteObject, GetMonitorInfoW, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
@@ -15,7 +17,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD,
     NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-    NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+    NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
@@ -117,6 +119,24 @@ pub(crate) fn remove(hwnd: HWND) {
 }
 
 /// Globo de aviso (Windows 10/11 lo muestra como notificación).
+/// Abre la carpeta `path` en el Explorador. Devuelve si Windows la abrió.
+pub(crate) fn open_folder(path: &std::path::Path) -> bool {
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: cadenas locales acabadas en nulo que viven durante la llamada.
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        )
+    };
+    // Más de 32 = éxito (documentación de ShellExecute).
+    r.0 as isize > 32
+}
+
 pub(crate) fn balloon(hwnd: HWND, title: &str, text: &str, warning: bool) {
     let mut d = base(hwnd);
     d.uFlags = NIF_INFO;
@@ -135,15 +155,32 @@ pub(crate) enum MenuChoice {
     Open,
     /// Cambiar "Iniciar con Windows".
     Autostart,
+    /// Cargar el perfil con este índice (de la lista que se pasó al menú).
+    Profile(usize),
     Quit,
 }
 
 /// Menú del clic derecho en `(x, y)` (pantalla). Bloquea hasta que se elige o se cierra.
-/// `autostart`: si la casilla "Iniciar con Windows" sale marcada.
-pub(crate) fn context_menu(hwnd: HWND, x: i32, y: i32, autostart: bool) -> Option<MenuChoice> {
+/// `autostart`: si la casilla "Iniciar con Windows" sale marcada. `profiles`: nombres y
+/// el índice del activo (sale marcado).
+pub(crate) fn context_menu(
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    autostart: bool,
+    profiles: (&[String], Option<usize>),
+) -> Option<MenuChoice> {
     const OPEN: usize = 1;
     const QUIT: usize = 2;
     const AUTOSTART: usize = 3;
+    /// Los perfiles van desde aquí (uno por id).
+    const PROFILE_0: usize = 100;
+    let (names, active) = profiles;
+    let names: Vec<Vec<u16>> = names
+        .iter()
+        // `&` marca el atajo en un menú: doblado se ve tal cual.
+        .map(|n| n.replace('&', "&&").encode_utf16().chain([0]).collect())
+        .collect();
     let open: Vec<u16> = "Abrir NovaDeck\0".encode_utf16().collect();
     let start: Vec<u16> = "Iniciar con Windows\0".encode_utf16().collect();
     let quit: Vec<u16> = "Salir\0".encode_utf16().collect();
@@ -154,6 +191,18 @@ pub(crate) fn context_menu(hwnd: HWND, x: i32, y: i32, autostart: bool) -> Optio
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(menu, MF_STRING, OPEN, PCWSTR(open.as_ptr()));
+        if !names.is_empty() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            for (i, name) in names.iter().enumerate() {
+                let mark = if active == Some(i) {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
+                let _ = AppendMenuW(menu, MF_STRING | mark, PROFILE_0 + i, PCWSTR(name.as_ptr()));
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
         let _ = AppendMenuW(menu, MF_STRING | check, AUTOSTART, PCWSTR(start.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, QUIT, PCWSTR(quit.as_ptr()));
@@ -173,6 +222,9 @@ pub(crate) fn context_menu(hwnd: HWND, x: i32, y: i32, autostart: bool) -> Optio
             OPEN => Some(MenuChoice::Open),
             AUTOSTART => Some(MenuChoice::Autostart),
             QUIT => Some(MenuChoice::Quit),
+            n if (PROFILE_0..PROFILE_0 + names.len()).contains(&n) => {
+                Some(MenuChoice::Profile(n - PROFILE_0))
+            }
             _ => None,
         }
     }

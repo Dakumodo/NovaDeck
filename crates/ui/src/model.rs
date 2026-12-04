@@ -85,11 +85,50 @@ pub struct MixState {
     pub mic_muted: Option<bool>,
     pub stream_mix: StreamMix,
     pub headset: Option<HeadsetStatus>,
+    /// Perfil activo.
     pub profile: String,
+    /// Todos los perfiles, en su orden.
+    pub profiles: Vec<String>,
     pub eq_preset: EqPreset,
     /// Ajustes del aparato (sección Auriculares). `None` sin base.
     pub device: Option<DeviceSettings>,
     pub firmware: Firmware,
+    /// Opciones de la app (sección Ajustes).
+    pub app: AppSettings,
+}
+
+/// Opciones de la app que muestra la sección Ajustes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppSettings {
+    pub autostart: bool,
+    pub apply_on_connect: bool,
+    pub close_to_tray: bool,
+    pub notify_battery: bool,
+    pub notify_connection: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            autostart: false,
+            apply_on_connect: true,
+            close_to_tray: true,
+            notify_battery: true,
+            notify_connection: true,
+        }
+    }
+}
+
+/// Cambio pedido en la sección Ajustes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppCmd {
+    Autostart(bool),
+    ApplyOnConnect(bool),
+    CloseToTray(bool),
+    NotifyBattery(bool),
+    NotifyConnection(bool),
+    /// Abrir la carpeta de configuración en el Explorador.
+    OpenDataFolder,
 }
 
 impl Default for MixState {
@@ -106,9 +145,11 @@ impl Default for MixState {
             stream_mix: StreamMix::new(100, 100, 100),
             headset: None,
             profile: String::new(),
+            profiles: Vec::new(),
             eq_preset: EqPreset::clamped(0),
             device: None,
             firmware: Firmware::default(),
+            app: AppSettings::default(),
         }
     }
 }
@@ -145,6 +186,18 @@ pub enum MixCmd {
     Device(Setting),
     /// Se abrió otra sección de la ventana (para recordarla).
     ShowSection(&'static str),
+    /// Cargar el perfil: pasa a ser el activo y se aplica al DAC y a la mezcla.
+    LoadProfile(String),
+    /// Guardar lo actual como un perfil nuevo con ese nombre, que pasa a ser el activo.
+    SaveProfile(String),
+    RenameProfile {
+        old: String,
+        new: String,
+    },
+    /// Borrar el perfil. Si era el activo, se carga el primero que quede.
+    DeleteProfile(String),
+    /// Sección Ajustes.
+    App(AppCmd),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

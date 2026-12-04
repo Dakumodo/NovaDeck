@@ -4,9 +4,11 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ajustes::Ajustes;
 use crate::auriculares::Auriculares;
 use crate::ecualizador::Ecualizador;
 use crate::mezcla::{MINIMUM, Mezcla, MixCmd, MixState, PREFERRED, zoom_for};
+use crate::perfiles::Perfiles;
 use crate::sidebar::{self, NAV_ITEMS, SidebarLayout};
 use crate::theme::BG;
 use crate::{Canvas, Key, View};
@@ -20,13 +22,15 @@ const SECTION_NAMES: [&str; NAV_ITEMS.len()] = [
     "ajustes",
 ];
 /// Secciones que ya existen; las demás salen atenuadas y no responden.
-const SECTION_ENABLED: [bool; NAV_ITEMS.len()] = [true, true, true, false, false];
+const SECTION_ENABLED: [bool; NAV_ITEMS.len()] = [true; NAV_ITEMS.len()];
 
 /// La ventana principal.
 pub struct Principal {
     mezcla: Mezcla,
     ecualizador: Ecualizador,
     auriculares: Auriculares,
+    perfiles: Perfiles,
+    ajustes: Ajustes,
     side: SidebarLayout,
     /// Entrada de la barra abierta.
     active: usize,
@@ -48,12 +52,19 @@ impl Principal {
             mezcla: Mezcla::new(state.clone()),
             ecualizador: Ecualizador::new(state.clone()),
             auriculares: Auriculares::new(state.clone()),
+            perfiles: Perfiles::new(state.clone()),
+            ajustes: Ajustes::new(state.clone()),
             side: SidebarLayout::new(PREFERRED.0, PREFERRED.1),
             active,
             hover: None,
             state,
             cmds: Vec::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn perfiles_save_rect(&self) -> crate::geom::Rect {
+        self.perfiles.save_rect()
     }
 
     pub fn mezcla_mut(&mut self) -> &mut Mezcla {
@@ -66,8 +77,10 @@ impl Principal {
         self.state = new.clone();
         let a = self.mezcla.set_state(new.clone());
         let e = self.ecualizador.set_state(new.clone());
-        let b = self.auriculares.set_state(new);
-        side || a || e || b
+        let b = self.auriculares.set_state(new.clone());
+        let p = self.perfiles.set_state(new.clone());
+        let j = self.ajustes.set_state(new);
+        side || a || e || b || p || j
     }
 
     /// Órdenes pendientes: las de la barra y las de las secciones, en orden.
@@ -76,6 +89,8 @@ impl Principal {
         out.extend(self.mezcla.take_commands());
         out.extend(self.ecualizador.take_commands());
         out.extend(self.auriculares.take_commands());
+        out.extend(self.perfiles.take_commands());
+        out.extend(self.ajustes.take_commands());
         out
     }
 
@@ -95,6 +110,8 @@ impl Principal {
         match SECTION_NAMES[self.active] {
             "ecualizador" => &mut self.ecualizador,
             "auriculares" => &mut self.auriculares,
+            "perfiles" => &mut self.perfiles,
+            "ajustes" => &mut self.ajustes,
             _ => &mut self.mezcla,
         }
     }
@@ -123,6 +140,8 @@ impl View for Principal {
         self.mezcla.resize(width, height);
         self.ecualizador.resize(width, height);
         self.auriculares.resize(width, height);
+        self.perfiles.resize(width, height);
+        self.ajustes.resize(width, height);
     }
 
     fn paint(&mut self, c: &Canvas<'_>, width: f32, height: f32) {
@@ -182,6 +201,10 @@ impl View for Principal {
         }
         self.section().key(key, shift)
     }
+
+    fn text(&mut self, s: &str) -> bool {
+        self.section().text(s)
+    }
 }
 
 #[cfg(test)]
@@ -222,13 +245,12 @@ mod tests {
     }
 
     #[test]
-    fn las_secciones_que_no_existen_no_responden() {
+    fn abrir_ajustes_por_la_barra() {
         let mut p = principal();
-        for i in [3, 4] {
-            clic_en(&mut p, i);
-            assert_eq!(p.active, 0);
-        }
-        assert!(p.take_commands().is_empty());
+        clic_en(&mut p, 4);
+        assert_eq!(p.active, 4);
+        assert_eq!(p.take_commands(), [MixCmd::ShowSection("ajustes")]);
+        assert_eq!(Principal::new(conectado(), "ajustes").active, 4);
     }
 
     #[test]
@@ -263,10 +285,14 @@ mod tests {
         assert_eq!(p.active, 2);
         assert_eq!(p.take_commands(), [MixCmd::ShowSection("auriculares")]);
         p.key(Key::NextSection, false);
-        assert_eq!(p.active, 0);
-        assert_eq!(p.take_commands(), [MixCmd::ShowSection("mezcla")]);
+        assert_eq!(p.active, 3); // Perfiles
+        p.key(Key::NextSection, false);
+        assert_eq!(p.active, 4); // Ajustes
+        p.key(Key::NextSection, false);
+        assert_eq!(p.active, 0); // vuelta a Mezcla
+        p.take_commands();
         p.key(Key::NextSection, true);
-        assert_eq!(p.active, 2);
+        assert_eq!(p.active, 4);
         assert_eq!(Principal::new(conectado(), "auriculares").active, 2);
     }
 
@@ -279,8 +305,8 @@ mod tests {
         let led = p.auriculares.led_rect();
         p.mouse_down(led.x, led.center_y());
         p.take_commands();
-        p.key(Key::NextSection, false); // a Mezcla con el botón aún pulsado
-        p.key(Key::NextSection, false); // y de vuelta
+        p.key(Key::NextSection, false); // a Perfiles con el botón aún pulsado
+        p.key(Key::NextSection, true); // y de vuelta
         p.take_commands();
         p.mouse_move(led.right(), led.center_y());
         assert!(p.take_commands().is_empty());
@@ -299,7 +325,25 @@ mod tests {
 
     #[test]
     fn una_seccion_guardada_que_no_existe_abre_mezcla() {
-        assert_eq!(Principal::new(conectado(), "perfiles").active, 0);
         assert_eq!(Principal::new(conectado(), "rara").active, 0);
+        assert_eq!(Principal::new(conectado(), "").active, 0);
+    }
+
+    #[test]
+    fn abrir_perfiles_y_escribir_llega_a_la_seccion() {
+        let mut st = conectado();
+        st.profile = "Predeterminado".into();
+        st.profiles = vec!["Predeterminado".into()];
+        let mut p = Principal::new(st, "mezcla");
+        p.resize(1040.0, 646.0);
+        clic_en(&mut p, 3);
+        assert_eq!(p.active, 3);
+        assert_eq!(p.take_commands(), [MixCmd::ShowSection("perfiles")]);
+        assert!(!p.text("x")); // sin campo abierto no hace nada
+        let save = p.perfiles_save_rect();
+        p.mouse_down(save.center_x(), save.center_y());
+        assert!(p.text("N"));
+        p.key(Key::Enter, false);
+        assert_eq!(p.take_commands(), [MixCmd::SaveProfile("N".into())]);
     }
 }

@@ -8,6 +8,10 @@
 
 use mixer::Channel;
 
+use protocol::Setting;
+use protocol::values::{EQ_PRESET_NAMES, EqPreset};
+
+use crate::controls::{Menu, MenuKey};
 use crate::geom::Rect;
 use crate::icon::{self, Icon};
 use crate::model::{
@@ -203,15 +207,86 @@ fn along(t: Rect, x: f32) -> f32 {
     ((x - t.x) / t.w).clamp(0.0, 1.0)
 }
 
+/// Píldoras de la cabecera: se pulsan para cambiar de perfil o de ecualización.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pill {
+    Profile = 0,
+    Eq = 1,
+}
+
+/// Ancho mínimo de la lista del EQ (los nombres de los presets son largos).
+const EQ_MENU_W: f32 = 230.0;
+
 pub struct Panel {
     model: Model,
+    /// Píldoras de perfil y EQ tal como se dibujaron (dependen del ancho del texto).
+    pills: [Option<Rect>; 2],
+    pill_hover: Option<Pill>,
+    /// Lista abierta desde una píldora.
+    menu: Option<(Pill, Menu)>,
 }
 
 impl Panel {
     pub fn new(state: MixState) -> Self {
         Self {
             model: Model::new(state),
+            pills: [None; 2],
+            pill_hover: None,
+            menu: None,
         }
+    }
+
+    fn window() -> Rect {
+        Rect::new(0.0, 0.0, SIZE.0, SIZE.1)
+    }
+
+    /// Píldora bajo `(x, y)` que se puede pulsar (la del EQ solo con la base).
+    fn pill_at(&self, x: f32, y: f32) -> Option<Pill> {
+        [Pill::Profile, Pill::Eq].into_iter().find(|&p| {
+            self.pills[p as usize].is_some_and(|r| r.contains(x, y))
+                && (p == Pill::Profile || self.model.connected())
+        })
+    }
+
+    /// Opción actual de la lista de la píldora `p`.
+    fn current(&self, p: Pill) -> Option<usize> {
+        let s = &self.model.state;
+        match p {
+            Pill::Profile => s.profiles.iter().position(|n| *n == s.profile),
+            Pill::Eq => Some(usize::from(s.eq_preset.get())),
+        }
+    }
+
+    fn open_menu(&mut self, p: Pill) {
+        let Some(mut anchor) = self.pills[p as usize] else {
+            return;
+        };
+        let options: Vec<String> = match p {
+            Pill::Profile => self.model.state.profiles.clone(),
+            Pill::Eq => {
+                anchor.w = anchor.w.max(EQ_MENU_W);
+                EQ_PRESET_NAMES.iter().map(|n| n.to_string()).collect()
+            }
+        };
+        if options.is_empty() {
+            return;
+        }
+        let sel = self.current(p).unwrap_or(0);
+        self.menu = Some((p, Menu::new(options, sel, anchor)));
+    }
+
+    /// Elige la opción `i` de la lista abierta (si no es la actual) y la cierra.
+    fn choose(&mut self, i: usize) {
+        let Some((p, menu)) = self.menu.take() else {
+            return;
+        };
+        if i >= menu.options.len() || self.current(p) == Some(i) {
+            return;
+        }
+        self.model.push(match p {
+            Pill::Profile => MixCmd::LoadProfile(menu.options[i].clone()),
+            Pill::Eq => MixCmd::Device(Setting::EqPreset(EqPreset::clamped(i as u8))),
+        });
     }
 
     pub fn state(&self) -> &MixState {
@@ -232,6 +307,8 @@ impl Panel {
         self.model.hover = None;
         self.model.drag = None;
         self.model.focus = Control::Fader(0);
+        self.menu = None;
+        self.pill_hover = None;
     }
 
     fn pointer(&mut self, c: Control, x: f32) -> bool {
@@ -258,7 +335,7 @@ impl View for Panel {
 
     fn paint(&mut self, c: &Canvas<'_>, _w: f32, _h: f32) {
         c.clear(PANEL);
-        self.paint_header(c);
+        self.pills = self.paint_header(c);
         self.paint_general(c);
         for i in 0..4 {
             self.paint_row(c, i);
@@ -283,9 +360,28 @@ impl View for Panel {
             let (r, radius) = focus_rect(m.focus);
             c.stroke(r, radius, 2.0, ACCENT);
         }
+        if let Some((p, menu)) = &self.menu {
+            menu.paint(c, Self::window(), self.current(*p));
+        }
     }
 
     fn mouse_down(&mut self, x: f32, y: f32) -> bool {
+        // Lista abierta: dentro, elegir; fuera (o en la píldora), cerrar.
+        if let Some((p, menu)) = &self.menu {
+            let p = *p;
+            if let Some(i) = menu.row_at(Self::window(), x, y) {
+                self.choose(i);
+                return true;
+            }
+            self.menu = None;
+            if self.pill_at(x, y) == Some(p) {
+                return true;
+            }
+        }
+        if let Some(p) = self.pill_at(x, y) {
+            self.open_menu(p);
+            return true;
+        }
         let Some(ctl) = hit(x, y).filter(|&c| self.model.enabled(c)) else {
             return false;
         };
@@ -299,12 +395,24 @@ impl View for Panel {
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some((_, menu)) = &mut self.menu {
+            return match menu.row_at(Self::window(), x, y) {
+                Some(i) if menu.sel != i => {
+                    menu.sel = i;
+                    true
+                }
+                _ => false,
+            };
+        }
         if let Some(ctl) = self.model.drag {
             return self.pointer(ctl, x);
         }
+        let pill = self.pill_at(x, y);
+        let pill_changed = pill != self.pill_hover;
+        self.pill_hover = pill;
         let hover = hit(x, y).filter(|&c| self.model.enabled(c));
         if hover == self.model.hover {
-            return false;
+            return pill_changed;
         }
         self.model.hover = hover;
         true
@@ -316,7 +424,8 @@ impl View for Panel {
     }
 
     fn mouse_leave(&mut self) -> bool {
-        self.model.hover.take().is_some()
+        let pill = self.pill_hover.take().is_some();
+        self.model.hover.take().is_some() || pill
     }
 
     fn wheel(&mut self, x: f32, y: f32, notches: i32) -> bool {
@@ -326,6 +435,15 @@ impl View for Panel {
     }
 
     fn key(&mut self, key: Key, shift: bool) -> bool {
+        if let Some((_, menu)) = &mut self.menu {
+            match menu.key(key) {
+                MenuKey::Chosen(i) => self.choose(i),
+                MenuKey::Closed => self.menu = None,
+                MenuKey::Moved => {}
+                MenuKey::Ignored => return false,
+            }
+            return true;
+        }
         self.model.key(&ORDER, key, shift)
     }
 }
@@ -348,7 +466,10 @@ impl Panel {
         }
     }
 
-    fn paint_header(&self, c: &Canvas<'_>) {
+    /// Devuelve dónde quedaron las píldoras de perfil y EQ.
+    fn paint_header(&self, c: &Canvas<'_>) -> [Option<Rect>; 2] {
+        let open = self.menu.as_ref().map(|(p, _)| *p);
+        let lit = |p: Pill| open == Some(p) || self.pill_hover == Some(p);
         let s = &self.model.state;
         let cy = 36.0;
         // Batería o estado, a la derecha.
@@ -379,13 +500,40 @@ impl Panel {
             color,
         );
 
+        // EQ, a la izquierda de la batería (pulsable solo con la base).
+        let connected = self.model.connected();
+        let eq = s.eq_preset.name();
+        let eq_right = right - tw - 30.0;
+        let eq_w = (12.0 + 14.0 + 8.0 + c.text_width(eq, Font::Small) + 12.0).min(130.0);
+        let eq_r = Rect::new(eq_right - eq_w, cy - 18.0, eq_w, 36.0);
+        let eq_lit = connected && lit(Pill::Eq);
+        c.fill(eq_r, 18.0, if eq_lit { PANEL_BORDER } else { PANEL_CARD });
+        c.stroke(eq_r, 18.0, 1.0, PANEL_BORDER);
+        let eq_fg = if connected { TEXT_2 } else { DIM };
+        c.icon(
+            &icon::EQUALIZER,
+            Rect::centered(eq_r.x + 19.0, cy, 14.0, 14.0),
+            eq_fg,
+        );
+        c.text(
+            eq,
+            Rect::new(eq_r.x + 33.0, eq_r.y, eq_r.w - 41.0, eq_r.h),
+            Font::Small,
+            eq_fg,
+            Align::Left,
+        );
+
         // Perfil, a la izquierda.
         let name = s.profile.as_str();
-        if !name.is_empty() {
-            let max_w = right - tw - 40.0 - PAD;
+        if name.is_empty() {
+            return [None, Some(eq_r)];
+        }
+        {
+            let max_w = eq_r.x - 8.0 - PAD;
             let w = (5.0 + 26.0 + 8.0 + c.text_width(name, Font::Label) + 14.0).min(max_w);
             let r = Rect::new(PAD, cy - 18.0, w, 36.0);
-            c.fill(r, 18.0, PANEL_CARD);
+            let lit = lit(Pill::Profile);
+            c.fill(r, 18.0, if lit { PANEL_BORDER } else { PANEL_CARD });
             c.stroke(r, 18.0, 1.0, PANEL_BORDER);
             let avatar = Rect::centered(r.x + 18.0, cy, 26.0, 26.0);
             c.fill(avatar, 13.0, soft(ACCENT));
@@ -398,6 +546,7 @@ impl Panel {
                 TEXT,
                 Align::Left,
             );
+            [Some(r), Some(eq_r)]
         }
     }
 
@@ -570,6 +719,61 @@ mod tests {
             chatmix: ChatMix::CENTER,
             ..MixState::default()
         }
+    }
+
+    #[test]
+    fn el_perfil_se_cambia_desde_su_pildora() {
+        let mut st = conectado();
+        st.profile = "Predeterminado".into();
+        st.profiles = vec!["Predeterminado".into(), "Juego".into()];
+        let mut p = Panel::new(st);
+        p.pills = [
+            Some(Rect::new(PAD, 18.0, 150.0, 36.0)),
+            Some(Rect::new(180.0, 18.0, 110.0, 36.0)),
+        ];
+        let pill = p.pills[0].unwrap();
+        assert!(p.mouse_down(pill.center_x(), pill.center_y()));
+        let menu = &p.menu.as_ref().unwrap().1;
+        assert_eq!(menu.sel, 0);
+        // La lista cabe en el panel.
+        let rows = menu.rows(Panel::window());
+        assert!(rows.iter().all(|r| r.y >= 0.0 && r.bottom() <= SIZE.1));
+        p.key(Key::Down, false);
+        p.key(Key::Enter, false);
+        assert_eq!(p.take_commands(), [MixCmd::LoadProfile("Juego".into())]);
+        assert!(p.menu.is_none());
+        // Al reabrir el panel no queda abierta.
+        p.mouse_down(pill.center_x(), pill.center_y());
+        p.reset();
+        assert!(p.menu.is_none());
+    }
+
+    #[test]
+    fn el_eq_se_cambia_desde_su_pildora_solo_con_la_base() {
+        let mut p = Panel::new(conectado());
+        p.pills = [None, Some(Rect::new(200.0, 18.0, 110.0, 36.0))];
+        let pill = p.pills[1].unwrap();
+        p.mouse_down(pill.center_x(), pill.center_y());
+        let menu = &p.menu.as_ref().unwrap().1;
+        assert_eq!(menu.options.len(), 19);
+        // Lista ancha para los nombres largos, dentro del panel.
+        let rows = menu.rows(Panel::window());
+        assert!(rows[0].w >= EQ_MENU_W - 30.0);
+        assert!(rows.iter().all(|r| r.x >= 0.0 && r.right() <= SIZE.0));
+        assert!(rows.iter().all(|r| r.y >= 0.0 && r.bottom() <= SIZE.1));
+        let fila = rows[2];
+        p.mouse_down(fila.center_x(), fila.center_y());
+        assert_eq!(
+            p.take_commands(),
+            [MixCmd::Device(Setting::EqPreset(EqPreset::clamped(2)))]
+        );
+        // Sin base no se abre.
+        let mut st = conectado();
+        st.dac = DacLink::Searching;
+        let mut p = Panel::new(st);
+        p.pills = [None, Some(pill)];
+        p.mouse_down(pill.center_x(), pill.center_y());
+        assert!(p.menu.is_none());
     }
 
     #[test]

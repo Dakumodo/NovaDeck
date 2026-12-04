@@ -50,8 +50,6 @@ la app cerrada).
 - [`docs/02-protocolo-hid.md`](docs/02-protocolo-hid.md): protocolo HID de la base,
   verificado en hardware.
 - [`docs/03-audio-y-lecciones.md`](docs/03-audio-y-lecciones.md): mezcla por aplicación.
-- [`docs/05-medicion.md`](docs/05-medicion.md) y [`docs/benchmarks.md`](docs/benchmarks.md):
-  consumo medido.
 
 ## Origen
 

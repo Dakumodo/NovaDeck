@@ -8,7 +8,7 @@
 
 use protocol::values::{
     AmbientMode, BtAutoMute, Gain, HomeScreen, LineOut, MicLed, ScreenBrightness, Sidetone,
-    Timeout, Transparency, WirelessMode,
+    StreamMix, Timeout, Transparency, WirelessMode,
 };
 use protocol::{BtStatus, Setting};
 
@@ -41,10 +41,14 @@ enum Ctl {
     BtAutoMute,
     Wireless,
     AutoOff,
+    /// Stream Mix: niveles 0–20 (×5 %).
+    StreamMain,
+    StreamAux,
+    StreamMic,
 }
 
 /// Orden de Tab: columna izquierda de arriba abajo y luego la derecha.
-const ORDER: [Ctl; 14] = [
+const ORDER: [Ctl; 17] = [
     Ctl::Firmware,
     Ctl::Brightness,
     Ctl::Dim,
@@ -55,6 +59,9 @@ const ORDER: [Ctl; 14] = [
     Ctl::MicLed,
     Ctl::Gain,
     Ctl::LineOut,
+    Ctl::StreamMain,
+    Ctl::StreamAux,
+    Ctl::StreamMic,
     Ctl::BtOnPower,
     Ctl::BtAutoMute,
     Ctl::Wireless,
@@ -90,6 +97,7 @@ impl Ctl {
             Ctl::Ambient => Kind::Segmented,
             Ctl::Transparency => Kind::Level { min: 0, max: 10 },
             Ctl::MicLed | Ctl::Brightness => Kind::Level { min: 1, max: 10 },
+            Ctl::StreamMain | Ctl::StreamAux | Ctl::StreamMic => Kind::Level { min: 0, max: 20 },
             Ctl::BtOnPower => Kind::Toggle,
             Ctl::Firmware => Kind::Expander,
             _ => Kind::Dropdown,
@@ -127,12 +135,17 @@ impl Ctl {
             Ctl::Brightness => d.screen_brightness?.get(),
             Ctl::Dim => d.screen_dim?.get(),
             Ctl::Home => d.home_screen?.raw(),
+            Ctl::StreamMain => d.stream_mix.main() / 5,
+            Ctl::StreamAux => d.stream_mix.aux() / 5,
+            Ctl::StreamMic => d.stream_mix.mic() / 5,
             Ctl::Firmware => return None,
         })
     }
 
-    /// El ajuste para el valor `v` (mismo significado que [`Ctl::current`]).
-    fn setting(self, v: u8) -> Option<Setting> {
+    /// El ajuste para el valor `v` (mismo significado que [`Ctl::current`]). `d`: lo
+    /// actual, para el Stream Mix (sus tres niveles van siempre juntos, doc 02 §4.1).
+    fn setting(self, v: u8, d: &DeviceSettings) -> Option<Setting> {
+        let m = d.stream_mix;
         Some(match self {
             Ctl::Ambient => Setting::AmbientMode(AmbientMode::from_raw(v)?),
             Ctl::Transparency => Setting::Transparency(Transparency::new(v)?),
@@ -147,6 +160,9 @@ impl Ctl {
             Ctl::Brightness => Setting::ScreenBrightness(ScreenBrightness::new(v)?),
             Ctl::Dim => Setting::ScreenDim(Timeout::new(v)?),
             Ctl::Home => Setting::HomeScreen(HomeScreen::from_raw(v)?),
+            Ctl::StreamMain => Setting::StreamMix(StreamMix::new(v * 5, m.aux(), m.mic())),
+            Ctl::StreamAux => Setting::StreamMix(StreamMix::new(m.main(), v * 5, m.mic())),
+            Ctl::StreamMic => Setting::StreamMix(StreamMix::new(m.main(), m.aux(), v * 5)),
             Ctl::Firmware => return None,
         })
     }
@@ -277,6 +293,33 @@ fn card_rows(card: Rect, items: &[(&'static str, Option<Ctl>)], stacked: bool) -
         .collect()
 }
 
+/// Las tres barras del Stream Mix al pie de la tarjeta Salida: etiqueta y barra en la
+/// misma línea también en tarjetas estrechas (las etiquetas son cortas).
+fn stream_rows(card: Rect, h: f32) -> Vec<Row> {
+    let inner_w = card.w - 2.0 * CARD_PAD;
+    let x = card.x + CARD_PAD;
+    let top = card.bottom() - 8.0 - h;
+    let w = 110.0_f32.min(inner_w - 92.0);
+    [
+        ("Stream main", Ctl::StreamMain),
+        ("Stream aux", Ctl::StreamAux),
+        ("Stream micro", Ctl::StreamMic),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(k, &(label, ctl))| {
+        let y = top + k as f32 * ROW_INLINE;
+        let cy = y + ROW_INLINE / 2.0;
+        Row {
+            label,
+            ctl: Some(ctl),
+            label_r: Rect::new(x, y, inner_w - w - 16.0, ROW_INLINE),
+            ctrl_r: Rect::new(x + inner_w - w - 8.0, cy - 3.0, w, 6.0),
+        }
+    })
+    .collect()
+}
+
 impl Layout {
     fn new(width: f32, height: f32) -> Self {
         let width = width.max(MINIMUM.0);
@@ -301,7 +344,9 @@ impl Layout {
         // Lo mínimo de cada fila; lo que sobre se reparte según su peso (la de arriba,
         // la más usada, se lleva más), con tope para que nada quede desperdigado.
         let min_1 = AMBIENT_H.max(ILLUS_MIN_H + BATTERY_H - card_h_step(2, step) - GAP);
-        let mins = [min_1, card_h_step(2, step), card_h_step(3, step)];
+        // Salida lleva además las tres barras del Stream Mix (siempre en línea).
+        let stream_h = 3.0 * ROW_INLINE;
+        let mins = [min_1, card_h_step(2, step) + stream_h, card_h_step(3, step)];
         let fixed = mins.iter().sum::<f32>() + 2.0 * GAP;
         let total = avail.h.min(BLOCK_MAX_H).max(fixed.min(avail.h));
         let extra = (total - fixed).max(0.0);
@@ -380,14 +425,16 @@ impl Layout {
             ],
             stacked,
         ));
+        let salida_top = Rect::new(salida.x, salida.y, salida.w, salida.h - stream_h);
         rows.extend(card_rows(
-            salida,
+            salida_top,
             &[
                 ("Ganancia", Some(Ctl::Gain)),
                 ("Line Out", Some(Ctl::LineOut)),
             ],
             stacked,
         ));
+        rows.extend(stream_rows(salida, stream_h));
         rows.extend(card_rows(
             bt,
             &[
@@ -517,7 +564,7 @@ impl Auriculares {
     /// arrastrando conserva su valor local.
     pub fn set_state(&mut self, mut new: MixState) -> bool {
         if let (Some(c), Some(local), Some(d)) = (self.drag, self.state.device, &mut new.device)
-            && let Some(s) = c.current(&local).and_then(|v| c.setting(v))
+            && let Some(s) = c.current(&local).and_then(|v| c.setting(v, &local))
         {
             d.apply(s);
         }
@@ -562,7 +609,9 @@ impl Auriculares {
         let Some(d) = &mut self.state.device else {
             return false;
         };
-        let Some(s) = c.setting(v) else { return false };
+        let Some(s) = c.setting(v, d) else {
+            return false;
+        };
         if !d.apply(s) {
             return false;
         }
@@ -592,7 +641,7 @@ impl Auriculares {
             Kind::Toggle => self.set(c, u8::from(cur != Some(1))),
             Kind::Dropdown => {
                 let menu = Menu::new(
-                    c.options().to_vec(),
+                    c.options().iter().map(|s| s.to_string()).collect(),
                     usize::from(cur.unwrap_or(0)),
                     self.layout.ctrl(c),
                 );
@@ -792,8 +841,15 @@ impl View for Auriculares {
             c.text(t.label, t.label_r, Font::Small, TEXT_2, Align::Left);
             self.paint_control(c, Ctl::Transparency, t.ctrl_r);
         }
+        // Con Line Out en Altavoces el Stream Mix no suena: sus etiquetas, atenuadas.
+        let speakers = d.is_none_or(|d| d.line_out == LineOut::Speakers);
         for row in &l.rows {
-            c.text(row.label, row.label_r, Font::Small, TEXT_2, Align::Left);
+            let stream = matches!(
+                row.ctl,
+                Some(Ctl::StreamMain | Ctl::StreamAux | Ctl::StreamMic)
+            );
+            let tone = if stream && speakers { DIM } else { TEXT_2 };
+            c.text(row.label, row.label_r, Font::Small, tone, Align::Left);
             match row.ctl {
                 Some(ctl) => self.paint_control(c, ctl, row.ctrl_r),
                 None => {
@@ -1012,6 +1068,7 @@ mod tests {
             headset_link: HeadsetLink::Connected,
             eq_preset: EqPreset::CUSTOM,
             eq_bands: [20, 26, 21, 21, 21, 20, 20, 29, 19, 23].map(EqLevel::clamped),
+            stream_mix: StreamMix::new(80, 100, 45),
         }
     }
 
@@ -1114,9 +1171,9 @@ mod tests {
                 "{w}x{h}: arriba también"
             );
             // Las filas no quedan desperdigadas: con tope por fila.
-            for card in [l.cards[1].1, l.cards[3].1] {
-                assert!(card.h <= card_h_step(3, 64.0) + 0.5, "{w}x{h}: {card:?}");
-            }
+            // Micro va a la par de Salida (dos filas más las tres del Stream Mix).
+            assert!(l.cards[1].1.h <= card_h_step(5, 64.0) + 0.5, "{w}x{h}");
+            assert!(l.cards[3].1.h <= card_h_step(3, 64.0) + 0.5, "{w}x{h}");
         }
     }
 
@@ -1131,6 +1188,32 @@ mod tests {
             [MixCmd::Device(Setting::AmbientMode(AmbientMode::Anc))]
         );
         assert_eq!(a.state.device.unwrap().ambient, AmbientMode::Anc);
+    }
+
+    #[test]
+    fn el_stream_mix_manda_siempre_los_tres_niveles() {
+        let mut a = seccion(conectado());
+        // Clic al final de la barra de Aux: 100 %, y Main y Micro quedan como estaban.
+        let r = a.layout.ctrl(Ctl::StreamAux);
+        assert!(
+            a.layout.cards[2].1.contains(r.x, r.y),
+            "en la tarjeta Salida"
+        );
+        assert!(a.mouse_down(r.right(), r.center_y()));
+        a.mouse_up(r.right(), r.center_y());
+        // Con el teclado: Micro de 45 a 50.
+        a.focus = Ctl::StreamMic;
+        a.key(Key::Right, false);
+        let cmds = a.take_commands();
+        let last = cmds.last().unwrap();
+        assert_eq!(
+            *last,
+            MixCmd::Device(Setting::StreamMix(StreamMix::new(80, 100, 50)))
+        );
+        assert_eq!(
+            a.state.device.unwrap().stream_mix,
+            StreamMix::new(80, 100, 50)
+        );
     }
 
     #[test]

@@ -56,6 +56,12 @@ pub struct Config {
     pub screen: ScreenSettings,
     /// Sección abierta en la ventana (`mezcla`, `auriculares`…).
     pub section: String,
+    /// La X de la ventana la oculta en la bandeja (`true`) o cierra NovaDeck.
+    pub close_to_tray: bool,
+    /// Globo de batería baja del headset.
+    pub notify_battery: bool,
+    /// Globos de base y auriculares conectados o desconectados.
+    pub notify_connection: bool,
 }
 
 /// Sección con la que abre la ventana si no hay otra guardada.
@@ -71,6 +77,9 @@ impl Default for Config {
             tray_hint_seen: false,
             screen: ScreenSettings::default(),
             section: DEFAULT_SECTION.to_string(),
+            close_to_tray: true,
+            notify_battery: true,
+            notify_connection: true,
         }
     }
 }
@@ -193,6 +202,9 @@ impl Config {
         let mut tray_hint_seen = false;
         let mut screen = ScreenSettings::default();
         let mut section_name = DEFAULT_SECTION.to_string();
+        let mut close_to_tray = true;
+        let mut notify_battery = true;
+        let mut notify_connection = true;
         for section in &sections {
             match section.name {
                 "general" => {
@@ -211,6 +223,15 @@ impl Config {
                         && !name.is_empty()
                     {
                         section_name = name.to_lowercase();
+                    }
+                    if let Some(v) = section.get("al_cerrar") {
+                        close_to_tray = v.trim().to_lowercase() != "salir";
+                    }
+                    if let Some(b) = section.get("avisar_bateria").and_then(ini::boolean) {
+                        notify_battery = b;
+                    }
+                    if let Some(b) = section.get("avisar_conexion").and_then(ini::boolean) {
+                        notify_connection = b;
                     }
                 }
                 "pantalla" => screen = ScreenSettings::from_section(section),
@@ -245,6 +266,9 @@ impl Config {
             tray_hint_seen,
             screen,
             section: section_name,
+            close_to_tray,
+            notify_battery,
+            notify_connection,
         }
     }
 
@@ -261,11 +285,23 @@ impl Config {
              # si: ya se avisó de que cerrar la ventana deja NovaDeck en la bandeja.\n\
              aviso_bandeja_visto = {}\n\
              # sección abierta en la ventana\n\
-             seccion = {}\n",
+             seccion = {}\n\
+             # bandeja: la X oculta la ventana. salir: la X cierra NovaDeck.\n\
+             al_cerrar = {}\n\
+             # globos de la bandeja\n\
+             avisar_bateria = {}\n\
+             avisar_conexion = {}\n",
             self.active().name,
             ini::yes_no(self.apply_on_connect),
             ini::yes_no(self.tray_hint_seen),
-            self.section
+            self.section,
+            if self.close_to_tray {
+                "bandeja"
+            } else {
+                "salir"
+            },
+            ini::yes_no(self.notify_battery),
+            ini::yes_no(self.notify_connection),
         );
         out.push_str("# exe = game | chat | media | aux. Sin regla: game.\n");
         out.push_str("[asignaciones]\n");
@@ -313,8 +349,20 @@ mod tests {
         c.rules.assign("raro=nombre.exe", Channel::Aux);
         c.apply_on_connect = false;
         c.tray_hint_seen = true;
+        c.close_to_tray = false;
+        c.notify_battery = false;
         let text = c.to_text();
+        assert!(text.contains("al_cerrar = salir"));
         assert_eq!(Config::parse(&text), c);
+        c.notify_connection = false;
+        c.close_to_tray = true;
+        assert_eq!(Config::parse(&c.to_text()), c);
+    }
+
+    #[test]
+    fn un_ini_viejo_sin_las_opciones_nuevas_las_deja_por_defecto() {
+        let c = Config::parse("[general]\nperfil_activo = x\n");
+        assert!(c.close_to_tray && c.notify_battery && c.notify_connection);
     }
 
     #[test]

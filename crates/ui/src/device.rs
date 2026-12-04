@@ -5,7 +5,7 @@
 
 use protocol::values::{
     AmbientMode, Battery, BtAutoMute, EqLevel, EqPreset, Gain, HomeScreen, LineOut, MicLed,
-    ScreenBrightness, Sidetone, Timeout, Transparency, WirelessMode,
+    ScreenBrightness, Sidetone, StreamMix, Timeout, Transparency, WirelessMode,
 };
 use protocol::{BtStatus, HeadsetLink, Setting, StateDump, SystemDump, VersionInfo};
 
@@ -34,6 +34,8 @@ pub struct DeviceSettings {
     pub eq_preset: EqPreset,
     /// Curva CUSTOM: el DAC la da siempre, sea cual sea el preset (doc 02 §4.11).
     pub eq_bands: [EqLevel; 10],
+    /// Stream Mix (Line Out en modo Stream): los tres niveles van siempre juntos.
+    pub stream_mix: StreamMix,
 }
 
 impl DeviceSettings {
@@ -58,6 +60,7 @@ impl DeviceSettings {
             headset_link: system.headset_link,
             eq_preset: state.eq_preset,
             eq_bands: state.eq_bands,
+            stream_mix: state.stream_mix,
         }
     }
 
@@ -89,6 +92,7 @@ impl DeviceSettings {
             Setting::EqBand { band, level } => {
                 set(&mut self.eq_bands[usize::from(band.get() - 1)], level)
             }
+            Setting::StreamMix(v) => set(&mut self.stream_mix, v),
             _ => false,
         }
     }
@@ -114,6 +118,11 @@ pub fn device_setting(s: &Setting) -> bool {
 /// Los ajustes que se cambian desde la sección Ecualizador.
 pub fn eq_setting(s: &Setting) -> bool {
     matches!(s, Setting::EqPreset(_) | Setting::EqBand { .. })
+}
+
+/// Ajustes de las secciones que además se guardan en el perfil activo: EQ y Stream Mix.
+pub fn profile_setting(s: &Setting) -> bool {
+    eq_setting(s) || matches!(s, Setting::StreamMix(_))
 }
 
 /// Ajustes de la pantalla del DAC (los que NovaDeck recuerda).

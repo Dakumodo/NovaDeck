@@ -12,6 +12,7 @@
 //! - [`model`]: lógica de los controles compartida por [`mezcla`] (ventana, etapa 1a) y
 //!   [`panel`] (panel de la bandeja, etapa 1b).
 
+mod ajustes;
 mod appicon;
 pub mod auriculares;
 mod autostart;
@@ -25,9 +26,11 @@ pub mod icon;
 pub mod mezcla;
 pub mod model;
 pub mod panel;
+pub mod perfiles;
 pub mod principal;
 mod quit;
 mod sidebar;
+pub mod textfield;
 pub mod theme;
 mod tray;
 pub mod widgets;

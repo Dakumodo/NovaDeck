@@ -35,6 +35,9 @@ windows = { workspace = true, features = [
     # `--salir` (quit.rs): CreateEventW lleva SECURITY_ATTRIBUTES en su firma.
     "Win32_Security",
     "Win32_System_Threading",
+    # Pegar en el campo de nombre de perfil (Ctrl+V): portapapeles.
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
     # Arranque con Windows (clave Run del usuario).
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",

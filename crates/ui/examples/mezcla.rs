@@ -42,6 +42,29 @@ impl Demo {
                         list.sort_by_key(|a| a.name.to_lowercase());
                     }
                 }
+                // Perfiles simulados: solo la lista y el activo.
+                MixCmd::LoadProfile(name) => s.profile = name,
+                MixCmd::SaveProfile(name) => {
+                    s.profiles.push(name.clone());
+                    s.profile = name;
+                }
+                MixCmd::RenameProfile { old, new } => {
+                    for n in &mut s.profiles {
+                        if *n == old {
+                            n.clone_from(&new);
+                        }
+                    }
+                    if s.profile == old {
+                        s.profile = new;
+                    }
+                }
+                MixCmd::DeleteProfile(name) => {
+                    s.profiles.retain(|n| *n != name);
+                    if s.profile == name {
+                        s.profile = s.profiles[0].clone();
+                    }
+                }
+                MixCmd::App(cmd) => println!("ajuste: {cmd:?}"),
                 MixCmd::OpenMain
                 | MixCmd::PickExe(_)
                 | MixCmd::PickedApp { .. }
@@ -100,6 +123,10 @@ impl View for Demo {
         let r = self.screen.key(k, shift);
         self.sync(r)
     }
+    fn text(&mut self, t: &str) -> bool {
+        let r = self.screen.text(t);
+        self.sync(r)
+    }
 }
 
 fn main() -> windows::core::Result<()> {
@@ -116,6 +143,7 @@ fn main() -> windows::core::Result<()> {
             connected: true,
         }),
         profile: "Predeterminado".into(),
+        profiles: vec!["Predeterminado".into(), "Juego".into(), "Noche".into()],
         eq_preset: EqPreset::clamped(4),
         ..MixState::default()
     };

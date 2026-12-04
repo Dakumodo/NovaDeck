@@ -201,7 +201,7 @@ pub(crate) fn paint_dropdown(c: &Canvas<'_>, r: Rect, text: &str, enabled: bool,
 /// Menú abierto de un desplegable.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Menu {
-    pub options: Vec<&'static str>,
+    pub options: Vec<String>,
     /// Opción marcada (ratón o teclado).
     pub sel: usize,
     /// Botón que lo abrió.
@@ -218,7 +218,7 @@ pub(crate) enum MenuKey {
 }
 
 impl Menu {
-    pub fn new(options: Vec<&'static str>, sel: usize, anchor: Rect) -> Self {
+    pub fn new(options: Vec<String>, sel: usize, anchor: Rect) -> Self {
         let sel = sel.min(options.len().saturating_sub(1));
         Self {
             options,
@@ -325,14 +325,14 @@ mod tests {
     #[test]
     fn el_menu_cabe_en_la_ventana() {
         let window = Rect::new(0.0, 0.0, 660.0, 540.0);
-        let opciones = vec![
+        let opciones = [
             "Nunca", "1 min", "5 min", "10 min", "15 min", "30 min", "60 min",
         ];
         for anchor in [
             Rect::new(10.0, 10.0, 100.0, 26.0), // arriba: se abre hacia abajo
             Rect::new(540.0, 500.0, 110.0, 26.0), // abajo a la derecha: hacia arriba
         ] {
-            let m = Menu::new(opciones.clone(), 2, anchor);
+            let m = Menu::new(opciones.iter().map(|s| s.to_string()).collect(), 2, anchor);
             let rows = m.rows(window);
             assert_eq!(rows.len(), opciones.len());
             for r in [rows[0], *rows.last().unwrap()] {
@@ -348,7 +348,11 @@ mod tests {
 
     #[test]
     fn el_menu_con_teclado() {
-        let mut m = Menu::new(vec!["A", "B", "C"], 0, Rect::new(0.0, 0.0, 80.0, 26.0));
+        let mut m = Menu::new(
+            ["A", "B", "C"].map(String::from).to_vec(),
+            0,
+            Rect::new(0.0, 0.0, 80.0, 26.0),
+        );
         assert_eq!(m.key(Key::Up), MenuKey::Moved); // ya arriba: se queda
         assert_eq!(m.sel, 0);
         m.key(Key::Down);

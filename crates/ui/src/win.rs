@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::HGLOBAL;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -33,15 +34,19 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     MonitorFromPoint, PAINTSTRUCT, ScreenToClient,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
     GetDpiForSystem, GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW,
@@ -51,10 +56,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SM_CXICON, SM_CXSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED,
-    WM_ENDSESSION, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETICON,
-    WM_SIZE, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT,
+    WM_SETICON, WM_SIZE, WM_USER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
@@ -76,6 +82,9 @@ pub enum Key {
     Space,
     Enter,
     Escape,
+    /// Borrar hacia atrás (llega por `WM_CHAR`).
+    Backspace,
+    Delete,
     /// `Ctrl+Tab`: siguiente sección (con `shift`, la anterior).
     NextSection,
 }
@@ -120,6 +129,10 @@ pub trait View {
         false
     }
     fn key(&mut self, _key: Key, _shift: bool) -> bool {
+        false
+    }
+    /// Texto escrito (un carácter) o pegado con `Ctrl+V`.
+    fn text(&mut self, _s: &str) -> bool {
         false
     }
     /// Otro hilo llamó a [`Waker::wake`]: recoger lo pendiente.
@@ -230,6 +243,14 @@ struct ShellInner {
     hint_shown: Cell<bool>,
     /// Ruta elegida en el diálogo de [`Shell::pick_exe`], hasta que la recoja la app.
     picked: RefCell<Option<String>>,
+    /// La X oculta la ventana en la bandeja (si no, cierra NovaDeck).
+    close_to_tray: Cell<bool>,
+    /// Arranque con Windows leído del registro (`None` = hay que releerlo).
+    autostart: Cell<Option<bool>>,
+    /// Perfiles para el menú de la bandeja y el activo.
+    profiles: RefCell<(Vec<String>, String)>,
+    /// Perfil elegido en ese menú, hasta que lo recoja la app.
+    profile_choice: RefCell<Option<String>>,
 }
 
 /// Mando de la app de bandeja desde el hilo de la ventana: abrir, ocultar el panel,
@@ -255,7 +276,62 @@ impl Shell {
             tray_icon: Cell::new(None),
             hint_shown: Cell::new(false),
             picked: RefCell::new(None),
+            close_to_tray: Cell::new(true),
+            autostart: Cell::new(None),
+            profiles: RefCell::new((Vec::new(), String::new())),
+            profile_choice: RefCell::new(None),
         }))
+    }
+
+    /// Perfiles que ofrece el menú de la bandeja; `active` sale marcado.
+    pub fn set_profiles(&self, names: &[String], active: &str) {
+        let mut p = self.0.profiles.borrow_mut();
+        if p.0 != names || p.1 != active {
+            *p = (names.to_vec(), active.to_owned());
+        }
+    }
+
+    /// Perfil elegido en el menú de la bandeja (una vez).
+    pub fn take_profile_choice(&self) -> Option<String> {
+        self.0.profile_choice.borrow_mut().take()
+    }
+
+    /// Qué hace la X de la ventana principal: ocultarla (`true`) o salir.
+    pub fn set_close_to_tray(&self, on: bool) {
+        self.0.close_to_tray.set(on);
+    }
+
+    /// ¿Arranca con Windows? (registro del usuario; se lee una vez y se recuerda).
+    pub fn autostart(&self) -> bool {
+        if let Some(on) = self.0.autostart.get() {
+            return on;
+        }
+        let on = autostart::enabled();
+        self.0.autostart.set(Some(on));
+        on
+    }
+
+    /// Activa o desactiva el arranque con Windows. Si Windows no deja, avisa.
+    pub fn set_autostart(&self, on: bool) {
+        if !autostart::set(on) {
+            self.notify(
+                "No se pudo cambiar el arranque",
+                "Windows no dejó escribir en el registro del usuario.",
+                true,
+            );
+        }
+        self.0.autostart.set(None);
+    }
+
+    /// Abre la carpeta en el Explorador. Si no se puede, avisa.
+    pub fn open_folder(&self, path: &std::path::Path) {
+        if !tray::open_folder(path) {
+            self.notify(
+                "No se pudo abrir la carpeta",
+                &path.display().to_string(),
+                true,
+            );
+        }
     }
 
     fn post(&self, cmd: usize) {
@@ -445,6 +521,8 @@ struct Host<V> {
     role: Role,
     waker: Option<Waker>,
     shell: Option<Shell>,
+    /// Primera mitad de un carácter fuera del plano básico (`WM_CHAR` llega en UTF-16).
+    high_surrogate: Option<u16>,
     /// Dónde dejar la vista al destruirse la ventana (vive en la pila de `run`).
     out: *mut Option<V>,
 }
@@ -532,6 +610,7 @@ fn key_from(vk: u16) -> Option<Key> {
         v if v == VK_SPACE.0 => Key::Space,
         v if v == VK_RETURN.0 => Key::Enter,
         v if v == VK_ESCAPE.0 => Key::Escape,
+        v if v == VK_DELETE.0 => Key::Delete,
         _ => return None,
     })
 }
@@ -550,6 +629,35 @@ fn unique_class() -> HSTRING {
         "NovaDeckWindow{}",
         NEXT.fetch_add(1, Ordering::Relaxed)
     ))
+}
+
+/// Texto del portapapeles, si lo hay.
+fn clipboard_text(hwnd: HWND) -> Option<String> {
+    /// `CF_UNICODETEXT` (winuser.h). En la crate `windows` está en `Win32_System_Ole`.
+    const CF_UNICODETEXT: u32 = 13;
+    // SAFETY: el portapapeles se abre y se cierra aquí mismo; el bloque de memoria se
+    // lee solo entre `GlobalLock` y `GlobalUnlock`, hasta el primer 0 (texto UTF-16
+    // terminado en nulo, como garantiza CF_UNICODETEXT).
+    unsafe {
+        IsClipboardFormatAvailable(CF_UNICODETEXT).ok()?;
+        OpenClipboard(Some(hwnd)).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|data| {
+            let mem = HGLOBAL(data.0);
+            let p = GlobalLock(mem) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let mut n = 0;
+            while *p.add(n) != 0 {
+                n += 1;
+            }
+            let t = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            let _ = GlobalUnlock(mem);
+            Some(t)
+        });
+        let _ = CloseClipboard();
+        text
+    }
 }
 
 /// Monitor del cursor: su área de trabajo y su DPI.
@@ -656,6 +764,7 @@ unsafe fn create<V: View + 'static>(
             role: spec.role,
             waker: waker.cloned(),
             shell: shell.cloned(),
+            high_surrogate: None,
             out,
         }));
         let (x, y, w, h) = spec.rect;
@@ -1034,6 +1143,29 @@ unsafe extern "system" fn wndproc<V: View>(
                 }
                 None => DefWindowProcW(hwnd, msg, wparam, lparam),
             },
+            WM_CHAR => {
+                let unit = wparam.0 as u16;
+                let h = host(ptr);
+                let changed = match unit {
+                    0x08 => h.view.key(Key::Backspace, false),
+                    0x16 => clipboard_text(hwnd).is_some_and(|t| h.view.text(&t)),
+                    0xD800..=0xDBFF => {
+                        h.high_surrogate = Some(unit);
+                        false
+                    }
+                    _ => {
+                        let units = match h.high_surrogate.take() {
+                            Some(hi) => vec![hi, unit],
+                            None => vec![unit],
+                        };
+                        match String::from_utf16(&units) {
+                            Ok(t) if !t.chars().any(char::is_control) => h.view.text(&t),
+                            _ => false,
+                        }
+                    }
+                };
+                redraw(changed)
+            }
             WM_WAKE => {
                 let h = host(ptr);
                 if let Some(w) = &h.waker {
@@ -1083,6 +1215,11 @@ unsafe fn shell_message(
     // SAFETY: ventanas propias del mismo hilo; lo garantiza quien llama.
     unsafe {
         match (role, msg) {
+            (Role::Main, WM_CLOSE) if !shell.0.close_to_tray.get() => {
+                // Ajustes: la X cierra NovaDeck, igual que "Salir" del menú.
+                shell.quit();
+                done
+            }
             (Role::Main, WM_CLOSE) => {
                 // La X oculta: la app sigue en la bandeja. Se avisa la primera vez.
                 shell.hide_panel_now();
@@ -1125,8 +1262,16 @@ unsafe fn shell_message(
                     WM_CONTEXTMENU => {
                         shell.hide_panel_now();
                         let (x, y) = split(wparam.0);
-                        match tray::context_menu(hwnd, x, y, autostart::enabled()) {
+                        let (names, active) = shell.0.profiles.borrow().clone();
+                        let active = names.iter().position(|n| *n == active);
+                        let choice =
+                            tray::context_menu(hwnd, x, y, autostart::enabled(), (&names, active));
+                        match choice {
                             Some(tray::MenuChoice::Open) => shell.show_main_now(),
+                            Some(tray::MenuChoice::Profile(i)) => {
+                                *shell.0.profile_choice.borrow_mut() = names.get(i).cloned();
+                                let _ = PostMessageW(Some(hwnd), WM_WAKE, WPARAM(0), LPARAM(0));
+                            }
                             Some(tray::MenuChoice::Autostart) => {
                                 let on = !autostart::enabled();
                                 if !autostart::set(on) {
@@ -1137,6 +1282,9 @@ unsafe fn shell_message(
                                         true,
                                     );
                                 }
+                                // Que la sección Ajustes lo vea.
+                                shell.0.autostart.set(None);
+                                let _ = PostMessageW(Some(hwnd), WM_WAKE, WPARAM(0), LPARAM(0));
                             }
                             Some(tray::MenuChoice::Quit) => shell.quit(),
                             None => {}

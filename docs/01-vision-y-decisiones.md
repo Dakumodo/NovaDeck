@@ -17,7 +17,7 @@ Este proyecto **la rehace, no la copia**:
 - **No** se hereda la arquitectura, la estructura de archivos, la UI ni los nombres de la
   versión Python. Todo eso se diseña de nuevo.
 
-Es un **experimento**: ver cuánto se puede elevar la app con Rust (doc 05 dice cómo se mide).
+Es un **experimento**: ver cuánto se puede elevar la app con Rust.
 
 ## 2. Objetivos
 
@@ -28,7 +28,7 @@ Es un **experimento**: ver cuánto se puede elevar la app con Rust (doc 05 dice 
 - **Mezcla por aplicación** (Game / Chat / Media / Aux) con el ChatMix aplicado encima.
 - **Perfiles** con guardado automático.
 - Vive en la **bandeja del sistema**, con acceso rápido desde el icono.
-- **Más eficiente** que la versión Python en RAM, CPU, tamaño y arranque.
+- **Eficiente** en RAM, CPU, tamaño y arranque.
 
 ## 3. No-objetivos y anti-objetivos
 
@@ -41,15 +41,14 @@ Jose); instalador MSI, auto-actualización y firma de código en la primera vers
 - valores fuera de las escaleras del DAC;
 - perder ajustes (al cerrar, o cuando el cambio vino del propio DAC);
 - dos controladores hablando al DAC a la vez;
-- dejar volúmenes de apps alterados tras salir;
-- consumir más que la versión Python.
+- dejar volúmenes de apps alterados tras salir.
 
 ## 4. Decisiones tomadas
 
 | # | Decisión | Por qué | Alternativas descartadas |
 |---|---|---|---|
 | D1 | **Rust** | El experimento es justamente medir Rust | — |
-| D2 | **UI con Win32 + Direct2D/DirectWrite** directamente sobre la crate `windows` (Jose, 2026-11-30; antes era Slint). Diseño: dirección B "Consola de mezcla" del lienzo de propuestas | Es un experimento: máxima eficiencia, sin capas intermedias ni dependencias nuevas (todo viene con Windows); texto con ClearType y fondo Mica posibles de forma nativa. A cambio, todo se hace a mano: controles, foco/teclado, DPI, accesibilidad, bandeja. Accesibilidad v1: teclado completo, foco visible y contraste; lectores de pantalla (UI Automation) después de la v1 | Slint (opción recomendada: casi igual de eficiente y mucho menos trabajo), Tauri (web, más RAM), egui (estética de herramienta), iced (API inestable), WinUI 3 |
+| D2 | **UI con Win32 + Direct2D/DirectWrite** directamente sobre la crate `windows` (Jose, 2026-11-30; antes era Slint). Diseño: dirección B "Consola de mezcla" | Es un experimento: máxima eficiencia, sin capas intermedias ni dependencias nuevas (todo viene con Windows); texto con ClearType y fondo Mica posibles de forma nativa. A cambio, todo se hace a mano: controles, foco/teclado, DPI, accesibilidad, bandeja. Accesibilidad v1: teclado completo, foco visible y contraste; lectores de pantalla (UI Automation) después de la v1 | Slint (opción recomendada: casi igual de eficiente y mucho menos trabajo), Tauri (web, más RAM), egui (estética de herramienta), iced (API inestable), WinUI 3 |
 | D3 | **Un solo proceso**, un único dueño de los handles HID | Elimina de raíz el traspaso del DAC entre bandeja y TUI que más bugs dio en Python | Servicio + UI separados |
 | D4 | Lógica de protocolo y de mezcla en **crates sin dependencias**, separadas del I/O | Se testean en cualquier sitio contra los dumps reales; el I/O (HID, CoreAudio, UI) queda en capas finas | Todo en un crate |
 | D5 | **Hilos + canales** de la biblioteca estándar (o `crossbeam-channel`), **sin** runtime async | Es una app de pocos hilos con I/O bloqueante (HID); tokio añadiría peso sin beneficio | tokio / async-std |
@@ -72,11 +71,10 @@ Jose); instalador MSI, auto-actualización y firma de código en la primera vers
 
 ### Retirada de la app Python
 
-1. Medir su consumo primero (doc 05): es la línea base del experimento.
-2. Desactivar su arranque con Windows (valor `Nova Control` en
+1. Desactivar su arranque con Windows (valor `Nova Control` en
    `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, o desde su propio menú) y
    cerrarla con **Salir** para que restaure los volúmenes de las apps.
-3. Archivar el repo `Nova_pro_reloaded` en GitHub (queda de solo lectura como referencia).
+2. Archivar el repo `Nova_pro_reloaded` en GitHub (queda de solo lectura como referencia).
 
 La app nueva **no** comprueba si `nova_control.exe` está corriendo: las dos nunca
 conviven (Jose, 2026-11-30). La regla de un solo controlador (doc 02 §5.5) sigue siendo un
@@ -107,15 +105,27 @@ estado del aparato.
 ```
 
 - **Mezcla**: master (57 escalones), canales con mute, micro, ChatMix (25 posiciones con
-  marca de centro), Stream Mix.
+  marca de centro).
 - **Ecualizador** (hecha, 2026-12-01, distribución A): lista de los 19 presets y curva
   CUSTOM de 10 bandas arrastrable en dB; tocar la curva pasa el DAC a CUSTOM.
 - **Auriculares** (hecha, 2026-12-01, distribución C): ANC/transparencia, sidetone,
-  ganancia, Line Out, Bluetooth, wireless, pantalla del DAC (recordada y aplicada al
-  conectar), LED, auto-apagado, baterías, firmware.
+  ganancia, Line Out y Stream Mix (main/aux/micro en la tarjeta Salida, 2026-12-04;
+  la ventana pasa a 660×650 de mínimo para que quepa), Bluetooth, wireless, pantalla
+  del DAC (recordada y aplicada al conectar), LED, auto-apagado, baterías, firmware.
 - ~~**Apps**~~: descartada por D18; las apps se asignan desde Mezcla.
-- **Perfiles**: crear, duplicar, renombrar, borrar.
-- **Ajustes**: iniciar con Windows, aplicar perfil al arrancar, logs, diagnóstico.
+- **Perfiles** (hecha, 2026-12-04, Jose): lista con el activo marcado; clic en un nombre
+  lo carga (DAC + mezcla). "Guardar perfil" crea uno nuevo con lo actual y lo deja
+  activo; cada fila tiene Renombrar y Borrar (con confirmación, nunca el último). El
+  activo se guarda solo con cada cambio. Sin Duplicar ("Guardar perfil" ya lo es).
+  Nombre en un campo de texto propio (Direct2D): Enter acepta, Esc cancela, Ctrl+V pega.
+  Cambio rápido (Jose, 2026-12-04): las píldoras de perfil y EQ de la cabecera de Mezcla
+  y del panel de la bandeja abren su lista (el EQ solo con la base), y el menú del clic
+  derecho del icono lista los perfiles con el activo marcado.
+- **Ajustes** (hecha, 2026-12-04, Jose): iniciar con Windows (sincronizado con el menú de
+  la bandeja), qué hace la X (ir a la bandeja o cerrar NovaDeck, como "Salir"), aplicar
+  el perfil al conectar, avisar de batería baja, avisar de conexión, abrir la carpeta de
+  configuración y la versión al pie. Sin logs ni diagnóstico en pantalla (Jose: eso es
+  para probar nosotros; el log sigue en `%APPDATA%\NovaDeck\novadeck.log`).
 
 **Panel rápido** (clic en el icono de bandeja, anclado sobre el icono, se cierra al perder
 el foco): perfil, master, canales, ChatMix y acceso a asignación de apps. Doble clic →
@@ -153,4 +163,3 @@ actualiza con `slint::invoke_from_event_loop`.
 - [ ] Bandeja: panel rápido, ventana, menú; avisos de batería y conexión.
 - [ ] Arranque con Windows; instancia única.
 - [ ] Reconexión automática si se desconecta la base.
-- [ ] Medición del doc 05 hecha y anotada.

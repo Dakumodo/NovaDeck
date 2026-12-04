@@ -16,8 +16,8 @@ use mixer::{Channel, Mix, Rules};
 use protocol::values::{ChatMix, HeadphoneVolume};
 use protocol::{Event, HeadsetStatus, Setting, StateDump, SystemDump};
 use store::{Config, Profile, ScreenSettings};
-use ui::device::{device_setting, eq_setting, screen_setting};
-use ui::mezcla::{DeviceSettings, Firmware, MixCmd};
+use ui::device::{device_setting, profile_setting, screen_setting};
+use ui::mezcla::{AppCmd, DeviceSettings, Firmware, MixCmd};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -213,7 +213,7 @@ impl Core {
                         .map(Action::Dac),
                 );
                 self.check_battery(&s.headset, &mut out);
-                if reconnected {
+                if reconnected && self.config.notify_connection {
                     out.push(notify(
                         "Base conectada",
                         "NovaDeck vuelve a controlar el DAC.",
@@ -229,7 +229,7 @@ impl Core {
                 self.wheel_rebase = None;
                 self.firmware = Firmware::default();
                 let mut out = vec![Action::Log("DAC desconectado".into())];
-                if was == Link::Connected {
+                if was == Link::Connected && self.config.notify_connection {
                     out.push(notify(
                         "Base desconectada",
                         "Se perdió la conexión con el DAC. NovaDeck volverá a conectar sola.",
@@ -287,7 +287,7 @@ impl Core {
                     if h.connected && !d.headset.connected {
                         out.push(Action::Resync);
                     }
-                    if d.headset.connected != h.connected {
+                    if d.headset.connected != h.connected && self.config.notify_connection {
                         // Windows no muestra un globo sin texto.
                         out.push(if h.connected {
                             let pct = h.headset_battery.percent();
@@ -436,8 +436,8 @@ impl Core {
                 }
             }
             MixCmd::Assign { exe, channel } => self.assign(&exe, channel, &mut out),
-            // Preset y bandas de la sección Ecualizador: al DAC, a lo mostrado y al perfil.
-            MixCmd::Device(s) if eq_setting(&s) => {
+            // EQ (Ecualizador) y Stream Mix (Auriculares): al DAC, a lo mostrado y al perfil.
+            MixCmd::Device(s) if profile_setting(&s) => {
                 if let Some(d) = &mut self.dac {
                     out.push(Action::Dac(s));
                     // El DAC pasa a FLAT al recibir la banda 10: se reafirma el preset en
@@ -456,6 +456,49 @@ impl Core {
                     if self.remember_screen(s) {
                         out.push(Action::Save);
                     }
+                }
+            }
+            MixCmd::LoadProfile(name) => {
+                if name != self.config.active().name && self.config.set_active(&name).is_ok() {
+                    self.load_active(&mut out);
+                }
+            }
+            // Copia del activo (ya suena así: no se escribe nada) que pasa a ser el activo.
+            MixCmd::SaveProfile(name) => {
+                let source = self.config.active().name.clone();
+                let name = name.trim();
+                if self.config.duplicate(&source, name).is_ok() {
+                    let _ = self.config.set_active(name);
+                    out.extend([Action::Log(format!("perfil {name} guardado")), Action::Save]);
+                }
+            }
+            MixCmd::RenameProfile { old, new } => {
+                if old.trim() != new.trim() && self.config.rename(&old, &new).is_ok() {
+                    out.push(Action::Save);
+                }
+            }
+            MixCmd::DeleteProfile(name) => {
+                let was_active = name == self.config.active().name;
+                if self.config.delete(&name).is_ok() {
+                    if was_active {
+                        self.load_active(&mut out);
+                    } else {
+                        out.push(Action::Save);
+                    }
+                }
+            }
+            MixCmd::App(cmd) => {
+                let c = &mut self.config;
+                let changed = match cmd {
+                    AppCmd::ApplyOnConnect(v) => replace(&mut c.apply_on_connect, v),
+                    AppCmd::CloseToTray(v) => replace(&mut c.close_to_tray, v),
+                    AppCmd::NotifyBattery(v) => replace(&mut c.notify_battery, v),
+                    AppCmd::NotifyConnection(v) => replace(&mut c.notify_connection, v),
+                    // Registro y Explorador: los atiende la app.
+                    AppCmd::Autostart(_) | AppCmd::OpenDataFolder => false,
+                };
+                if changed {
+                    out.push(Action::Save);
                 }
             }
             MixCmd::ShowSection(name) => {
@@ -586,6 +629,27 @@ impl Core {
         out.push(Action::Log(format!("perfil {} aplicado al DAC", p.name)));
     }
 
+    /// Aplica el perfil activo recién elegido: sliders a la mezcla y, con la base, sus
+    /// ajustes al DAC (sin base, los recibe al conectar). Se guarda cuál es el activo.
+    fn load_active(&mut self, out: &mut Vec<Action>) {
+        self.config.active().apply_to(&mut self.mix);
+        out.push(Action::Mix(self.mix));
+        if let Some(d) = &mut self.dac {
+            let p = self.config.active_mut();
+            if p.eq_custom.is_none() {
+                p.eq_custom = Some(d.settings.eq_bands);
+            }
+            for s in p.dac_settings() {
+                d.settings.apply(s);
+                out.push(Action::Dac(s));
+            }
+        }
+        out.extend([
+            Action::Log(format!("perfil {} cargado", self.config.active().name)),
+            Action::Save,
+        ]);
+    }
+
     fn set_chatmix(&mut self, m: ChatMix, out: &mut Vec<Action>) {
         let (game, chat) = (m.game(), m.chat());
         if (self.mix.chatmix_game, self.mix.chatmix_chat) != (game, chat) {
@@ -606,14 +670,16 @@ impl Core {
                     "AVISO: batería del headset baja ({} %)",
                     h.headset_battery.percent()
                 )));
-                out.push(notify(
-                    "Batería baja",
-                    &format!(
-                        "Al headset le queda un {} % de batería.",
-                        h.headset_battery.percent()
-                    ),
-                    true,
-                ));
+                if self.config.notify_battery {
+                    out.push(notify(
+                        "Batería baja",
+                        &format!(
+                            "Al headset le queda un {} % de batería.",
+                            h.headset_battery.percent()
+                        ),
+                        true,
+                    ));
+                }
             }
         } else {
             self.low_battery_warned = false;
@@ -860,6 +926,17 @@ mod tests {
         let a = core.on_ui(MixCmd::Device(s));
         assert_eq!(dac(&a), [s, Setting::EqPreset(EqPreset::CUSTOM)]);
         assert_eq!(core.dac.unwrap().settings.eq_preset, EqPreset::CUSTOM);
+    }
+
+    #[test]
+    fn el_stream_mix_va_al_dac_a_lo_mostrado_y_al_perfil() {
+        let mut core = Core::new(Config::default(), false);
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(4))));
+        let s = Setting::StreamMix(protocol::values::StreamMix::new(60, 100, 45));
+        let a = core.on_ui(MixCmd::Device(s));
+        assert_eq!(a, [Action::Dac(s), Action::Save]);
+        assert_eq!(core.dac.unwrap().settings.stream_mix.main(), 60);
+        assert_eq!(core.config.active().stream_mix.mic(), 45);
     }
 
     #[test]
@@ -1317,5 +1394,162 @@ mod tests {
         );
         assert_eq!(core.config.section, "auriculares");
         assert!(core.on_ui(MixCmd::ShowSection("auriculares")).is_empty());
+    }
+
+    // --- Perfiles ---
+
+    /// Conectado con dos perfiles: "Predeterminado" (activo) y "Juego".
+    fn con_juego() -> (Core, Profile) {
+        let mut config = Config::default();
+        let mut juego = Profile::new("Juego");
+        juego.channel_mut(Channel::Chat).level = 30;
+        juego.mic_volume = MicVolume::clamped(3);
+        juego.eq_preset = EqPreset::clamped(2);
+        juego.eq_custom = Some([EqLevel::clamped(25); 10]);
+        config.add(juego.clone()).unwrap();
+        let mut core = Core::new(config, false);
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(4))));
+        (core, juego)
+    }
+
+    fn nombres(core: &Core) -> Vec<&str> {
+        core.config
+            .profiles()
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn cargar_un_perfil_lo_aplica_al_dac_y_a_la_mezcla() {
+        let (mut core, juego) = con_juego();
+        let a = core.on_ui(MixCmd::LoadProfile("Juego".into()));
+        assert_eq!(core.config.active().name, "Juego");
+        assert_eq!(core.mix.channel(Channel::Chat).level, 30);
+        assert!(a.contains(&Action::Mix(core.mix)));
+        assert!(a.contains(&Action::Save));
+        assert_eq!(dac(&a), juego.dac_settings());
+        let d = core.dac.unwrap().settings;
+        assert_eq!(d.eq_preset.get(), 2);
+        assert_eq!(d.eq_bands[9].get(), 25);
+        // El activo otra vez: nada.
+        assert!(core.on_ui(MixCmd::LoadProfile("Juego".into())).is_empty());
+        assert!(core.on_ui(MixCmd::LoadProfile("Nada".into())).is_empty());
+    }
+
+    #[test]
+    fn sin_base_cargar_cambia_la_mezcla_y_el_dac_lo_recibe_al_conectar() {
+        let mut config = Config::default();
+        config.add(Profile::new("Juego")).unwrap();
+        let mut core = Core::new(config, false);
+        let a = core.on_ui(MixCmd::LoadProfile("Juego".into()));
+        assert!(dac(&a).is_empty());
+        assert_eq!(core.config.active().name, "Juego");
+        assert!(a.contains(&Action::Save));
+    }
+
+    #[test]
+    fn guardar_crea_uno_con_lo_actual_y_lo_activa() {
+        let (mut core, _) = con_juego();
+        core.on_ui(MixCmd::Level(Channel::Game, 55));
+        let antes = core.config.active().clone();
+        let a = core.on_ui(MixCmd::SaveProfile("  Noche ".into()));
+        assert_eq!(nombres(&core), ["Predeterminado", "Juego", "Noche"]);
+        assert_eq!(core.config.active().name, "Noche");
+        assert_eq!(core.config.active().channels, antes.channels);
+        assert_eq!(core.config.active().eq_custom, antes.eq_custom);
+        assert!(dac(&a).is_empty()); // ya suena así
+        assert!(a.contains(&Action::Save));
+        // Nombre repetido o vacío: nada.
+        assert!(core.on_ui(MixCmd::SaveProfile("Juego".into())).is_empty());
+        assert!(core.on_ui(MixCmd::SaveProfile("  ".into())).is_empty());
+        assert_eq!(core.config.profiles().len(), 3);
+    }
+
+    #[test]
+    fn renombrar_mantiene_el_activo() {
+        let (mut core, _) = con_juego();
+        let a = core.on_ui(MixCmd::RenameProfile {
+            old: "Predeterminado".into(),
+            new: "Diario".into(),
+        });
+        assert_eq!(a, [Action::Save]);
+        assert_eq!(nombres(&core), ["Diario", "Juego"]);
+        assert_eq!(core.config.active().name, "Diario");
+        let repetido = MixCmd::RenameProfile {
+            old: "Diario".into(),
+            new: "Juego".into(),
+        };
+        assert!(core.on_ui(repetido).is_empty());
+    }
+
+    #[test]
+    fn borrar_el_activo_carga_el_primero_y_el_ultimo_no_se_borra() {
+        let (mut core, _) = con_juego();
+        core.on_ui(MixCmd::LoadProfile("Juego".into()));
+        let a = core.on_ui(MixCmd::DeleteProfile("Juego".into()));
+        assert_eq!(nombres(&core), ["Predeterminado"]);
+        assert_eq!(core.config.active().name, "Predeterminado");
+        assert_eq!(dac(&a), core.config.active().dac_settings());
+        assert!(a.contains(&Action::Save));
+        assert!(
+            core.on_ui(MixCmd::DeleteProfile("Predeterminado".into()))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn los_ajustes_de_la_app_se_guardan() {
+        let mut core = Core::new(Config::default(), false);
+        for (cmd, check) in [
+            (
+                AppCmd::CloseToTray(false),
+                (|c: &Config| !c.close_to_tray) as fn(&Config) -> bool,
+            ),
+            (AppCmd::ApplyOnConnect(false), |c| !c.apply_on_connect),
+            (AppCmd::NotifyBattery(false), |c| !c.notify_battery),
+            (AppCmd::NotifyConnection(false), |c| !c.notify_connection),
+        ] {
+            assert_eq!(core.on_ui(MixCmd::App(cmd)), [Action::Save]);
+            assert!(check(&core.config));
+            assert!(core.on_ui(MixCmd::App(cmd)).is_empty()); // ya estaba
+        }
+        // Los atiende la app (registro y Explorador), no el Core.
+        assert!(core.on_ui(MixCmd::App(AppCmd::Autostart(true))).is_empty());
+        assert!(core.on_ui(MixCmd::App(AppCmd::OpenDataFolder)).is_empty());
+    }
+
+    #[test]
+    fn sin_avisos_no_hay_globos_pero_si_log() {
+        let mut config = Config::default();
+        config.notify_connection = false;
+        config.notify_battery = false;
+        let mut core = Core::new(config, false);
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+        assert!(globos(&core.on_device(DeviceEvent::Disconnected)).is_empty());
+        let a = core.on_device(DeviceEvent::Connected(Box::new(snapshot(0))));
+        assert!(globos(&a).is_empty());
+        let h = |raw, connected| {
+            DeviceEvent::Event(Event::Headset(HeadsetStatus {
+                headset_battery: Battery::clamped(raw),
+                dock_battery: None,
+                connected,
+            }))
+        };
+        assert!(globos(&core.on_device(h(6, false))).is_empty());
+        let a = core.on_device(h(1, true));
+        assert!(globos(&a).is_empty());
+        assert!(
+            a.iter()
+                .any(|a| matches!(a, Action::Log(m) if m.starts_with("AVISO")))
+        );
+    }
+
+    #[test]
+    fn borrar_otro_no_toca_el_dac() {
+        let (mut core, _) = con_juego();
+        let a = core.on_ui(MixCmd::DeleteProfile("Juego".into()));
+        assert_eq!(a, [Action::Save]);
+        assert_eq!(core.config.active().name, "Predeterminado");
     }
 }

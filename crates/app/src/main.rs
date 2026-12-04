@@ -24,6 +24,7 @@ mod log;
 mod saver;
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
@@ -34,7 +35,7 @@ use device::{Device, DeviceEvent, HidConnector, Timing};
 use mixer::Channel;
 use protocol::values::ChatMix;
 use store::Store;
-use ui::mezcla::{DacLink, MixCmd, MixState};
+use ui::mezcla::{AppCmd, AppSettings, DacLink, MixCmd, MixState};
 use ui::panel::Panel;
 use ui::principal::Principal;
 use ui::{Canvas, Key, Shell, TrayOptions, View, Waker};
@@ -121,6 +122,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = Rc::new(RefCell::new(App::new(
         Core::new(config, first_run),
+        store.dir().to_path_buf(),
         rx,
         Handles {
             device,
@@ -187,13 +189,22 @@ struct App {
     /// `None` tras el cierre ordenado.
     handles: Option<Handles>,
     shell: Shell,
+    /// Carpeta de configuración (`%APPDATA%\NovaDeck`), para el botón de Ajustes.
+    data_dir: PathBuf,
 }
 
 impl App {
-    fn new(core: Core, rx: Receiver<AppMsg>, handles: Handles, shell: Shell) -> Self {
+    fn new(
+        core: Core,
+        data_dir: PathBuf,
+        rx: Receiver<AppMsg>,
+        handles: Handles,
+        shell: Shell,
+    ) -> Self {
         let principal = Principal::new(MixState::default(), &core.config.section);
         Self {
             core,
+            data_dir,
             principal,
             panel: Panel::new(MixState::default()),
             rx,
@@ -263,9 +274,22 @@ impl App {
             stream_mix: p.stream_mix,
             headset: core.dac.map(|d| d.headset),
             profile: p.name.clone(),
+            profiles: core
+                .config
+                .profiles()
+                .iter()
+                .map(|p| p.name.clone())
+                .collect(),
             eq_preset: p.eq_preset,
             device: core.dac.map(|d| d.settings),
             firmware: core.firmware.clone(),
+            app: AppSettings {
+                autostart: self.shell.autostart(),
+                apply_on_connect: core.config.apply_on_connect,
+                close_to_tray: core.config.close_to_tray,
+                notify_battery: core.config.notify_battery,
+                notify_connection: core.config.notify_connection,
+            },
         }
     }
 
@@ -287,6 +311,8 @@ impl App {
     fn refresh(&mut self) -> bool {
         let state = self.view_state();
         self.shell.set_tip(&self.tip());
+        self.shell.set_close_to_tray(state.app.close_to_tray);
+        self.shell.set_profiles(&state.profiles, &state.profile);
         let a = self.principal.set_state(state.clone());
         let b = self.panel.set_state(state);
         a || b
@@ -311,6 +337,15 @@ impl App {
                     if let Some(h) = &self.handles {
                         h.audio.send(AudioCmd::ListRunning);
                     }
+                    continue;
+                }
+                // Registro de Windows y Explorador: aquí, no en el Core.
+                MixCmd::App(AppCmd::Autostart(on)) => {
+                    self.shell.set_autostart(*on);
+                    continue;
+                }
+                MixCmd::App(AppCmd::OpenDataFolder) => {
+                    self.shell.open_folder(&self.data_dir);
                     continue;
                 }
                 MixCmd::BrowseExe(c) => {
@@ -354,6 +389,11 @@ impl App {
         }
         if self.shell.close_hint_shown() {
             let actions = self.core.on_tray_hint_shown();
+            self.execute(actions);
+        }
+        // Perfil elegido en el menú de la bandeja.
+        if let Some(name) = self.shell.take_profile_choice() {
+            let actions = self.core.on_ui(MixCmd::LoadProfile(name));
             self.execute(actions);
         }
         // Se cerró el diálogo del botón "+" (cancelar no deja ruta).
@@ -467,6 +507,9 @@ impl<const PANEL: bool> View for Window<PANEL> {
     }
     fn key(&mut self, k: Key, shift: bool) -> bool {
         self.input(|v| v.key(k, shift))
+    }
+    fn text(&mut self, s: &str) -> bool {
+        self.input(|v| v.text(s))
     }
     fn wake(&mut self) -> bool {
         self.0.borrow_mut().wake()

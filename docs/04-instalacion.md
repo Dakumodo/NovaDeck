@@ -63,7 +63,7 @@ cargo install cargo-watch     # recompila/testea al guardar
 cargo install slint-viewer    # abre un .slint suelto para previsualizar
 ```
 
-Opcionales para el experimento de medición (ver doc 05):
+Opcionales:
 
 ```powershell
 cargo install cargo-bloat     # qué ocupa espacio en el .exe

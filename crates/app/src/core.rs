@@ -440,6 +440,11 @@ impl Core {
             MixCmd::Device(s) if eq_setting(&s) => {
                 if let Some(d) = &mut self.dac {
                     out.push(Action::Dac(s));
+                    // El DAC pasa a FLAT al recibir la banda 10: se reafirma el preset en
+                    // uso justo detrás (doc 02 §4.12).
+                    if matches!(s, Setting::EqBand { band, .. } if band.get() == 10) {
+                        out.push(Action::Dac(Setting::EqPreset(d.settings.eq_preset)));
+                    }
                     d.settings.apply(s);
                     self.on_setting(s, &mut out);
                 }
@@ -840,6 +845,20 @@ mod tests {
             [Action::Dac(p), Action::Save]
         );
         assert_eq!(core.config.active().eq_preset, EqPreset::CUSTOM);
+        assert_eq!(core.dac.unwrap().settings.eq_preset, EqPreset::CUSTOM);
+    }
+
+    #[test]
+    fn tras_la_banda_de_16k_se_reafirma_el_preset() {
+        // El DAC pasa a FLAT al recibir la banda 10 (doc 02 §4.12).
+        let mut core = Core::new(Config::default(), false);
+        core.on_device(DeviceEvent::Connected(Box::new(snapshot(4))));
+        let s = Setting::EqBand {
+            band: EqBandIndex::clamped(10),
+            level: EqLevel::clamped(30),
+        };
+        let a = core.on_ui(MixCmd::Device(s));
+        assert_eq!(dac(&a), [s, Setting::EqPreset(EqPreset::CUSTOM)]);
         assert_eq!(core.dac.unwrap().settings.eq_preset, EqPreset::CUSTOM);
     }
 

@@ -158,6 +158,14 @@ apagado → conectado); la base sigue conectada por USB. Justo tras reconectarse
     preset en uso (STATE[6]). Los presets con nombre no exponen su forma: son solo un
     número. (Afirmado por Jose el 2026-12-01; los fixtures aún no tienen una captura con
     un preset con nombre.)
+12. **Escribir la banda 10 (16 kHz) pasa el DAC a FLAT.** Verificado el 2026-12-04
+    (Jose, con traza): cada `[0x06, 0x31, 0x0A, v]` cambia la banda y además el DAC
+    anuncia `[0x07, 0x2E, 0x00]` y la pantalla pasa a FLAT. Con las bandas 1–9 no pasa,
+    ni al cambiar la de 16 kHz desde el menú del DAC. Si el preset sale justo detrás de
+    la banda 10, el DAC queda en ese preset (al conectar se ve `[0x07, 0x2E, 0x04]`).
+    Por eso, tras escribir la banda 10 se reafirma el preset en uso. Con eso el DAC se
+    queda en CUSTOM (verificado por Jose el mismo día); aun así puede llegar algún
+    `[0x07, 0x2E, 0x00]` suelto, seguido siempre de `[0x07, 0x2E, 0x04]`.
 
 ## 5. Tablas de valores
 

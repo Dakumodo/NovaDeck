@@ -55,7 +55,7 @@ Jose); instalador MSI, auto-actualización y firma de código en la primera vers
 | D6 | Crate `hidapi` para HID y crate `windows` (oficial de Microsoft) para CoreAudio, registro y notificaciones | Estándar del ecosistema | `windows-sys` puro (más incómodo) |
 | D7 | Config y perfiles en `%APPDATA%\NovaDeck\novadeck.ini`, **formato de texto propio tipo INI sin dependencias** (Jose, 2026-11-30), guardado atómico (`.tmp` + renombrar). Volúmenes originales de apps en `volumenes_originales.ini` (existe = cierre inesperado) | Ubicación estándar de Windows, sobrevive a mover el exe; cero dependencias y editable a mano | Junto al exe; JSON con `serde` |
 | D8 | Al salir, apagar modo Sonar y restaurar volúmenes de apps | Lo que el usuario espera al cerrar; heredado del comportamiento verificado | Dejar el DAC en modo Sonar |
-| D9 | Licencia del código: **The Unlicense** (como el proyecto anterior). Slint bajo su licencia *Royalty-free*, que pide mostrar el distintivo de Slint en una página pública → en el README del repo | Mantener el espíritu del proyecto | GPLv3 |
+| D9 | Licencia del código: **MIT** (Jose, 2026-12-04; antes The Unlicense) | Igual de libre, pero conserva el aviso de autoría | The Unlicense, GPLv3 |
 | D10 | **Repo nuevo** en GitHub (decidido por Jose, 2026-11-30) | Es una rehechura: historial limpio. El README enlaza al proyecto Python como origen del protocolo. | Rama en `Nova_pro_reloaded` |
 | D11 | **Perfiles nuevos desde cero**, sin importar los de Python (Jose) | Formato libre para la app nueva | Importador |
 | D12 | **Esta es la versión definitiva**; la app Python se retira (Jose) | — | Mantener las dos |
@@ -134,23 +134,24 @@ ventana principal. Clic derecho → menú.
 **Comportamiento**: cerrar la ventana la oculta (la app sigue en la bandeja); ventanas
 ocultas sin redibujar ni gastar CPU.
 
-## 7. Arquitectura propuesta (punto de partida, ajustable)
+## 7. Arquitectura
 
 ```
 NovaDeck/                      (workspace de Cargo)
   crates/
     protocol/   sin dependencias: opcodes, parsers de dumps, comandos, escaleras
     mixer/      sin dependencias: volúmenes por canal (lineal, D14), clasificación de procesos
-    store/      serde: config, perfiles, guardado atómico
+    store/      sin dependencias: config, perfiles, guardado atómico (INI propio, D7)
     device/     hidapi: dueño de los handles, cola de escrituras, escucha COL02
     winaudio/   windows: sesiones CoreAudio, volumen, snapshot/restore
-    app/        slint: UI, bandeja, avisos, orquestación → nova.exe
+    ui/         windows: Win32 + Direct2D/DirectWrite, secciones, bandeja (D2)
+    app/        orquestación (Core puro y testeado) → novadeck.exe
 ```
 
-Hilos: **UI** (Slint, nunca hace I/O) · **dispositivo** (único dueño del HID, coalesce
-escrituras por opcode, reconecta cada 2 s) · **escucha COL02** · **audio** (único hilo
-COM) · **guardado** (debounce ~0,5 s, vacía al salir). Se comunican por canales; la UI se
-actualiza con `slint::invoke_from_event_loop`.
+Hilos: **UI** (bucle de mensajes de Win32, nunca hace I/O) · **dispositivo** (único
+dueño del HID, coalesce escrituras por opcode, reconecta cada 2 s) · **escucha COL02** ·
+**audio** (único hilo COM) · **guardado** (debounce ~0,5 s, vacía al salir). Se comunican
+por canales; los otros hilos despiertan la UI con un mensaje de ventana.
 
 ## 8. Checklist de paridad (para dar la v1 por buena)
 

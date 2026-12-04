@@ -13,7 +13,9 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "Unlicense"
+license = "MIT"
+authors = ["Jose Arrieta"]
+repository = "https://github.com/Dakumodo/NovaDeck"
 publish = false
 
 [workspace.dependencies]
@@ -35,6 +37,12 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Threading",
     "Win32_System_Variant",
 ] }
+
+# Ejecutable más pequeño: optimización entre crates y sin símbolos de depuración.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
 
 [workspace.lints.rust]
 # `deny` y no `forbid`: winaudio necesita `unsafe` para COM, solo en su módulo `com`.

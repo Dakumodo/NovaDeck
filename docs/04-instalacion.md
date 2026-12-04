@@ -1,32 +1,32 @@
-# 04 — Instalación del entorno (Windows)
+# 04 — Compilar NovaDeck (Windows)
 
-Objetivo: dejar la máquina lista para compilar una app de Rust + Slint con acceso HID y
-CoreAudio. Todo se hace una sola vez.
+Lo necesario para compilar NovaDeck desde el código. Para usarlo basta con descargar el
+ejecutable de las [releases](https://github.com/Dakumodo/NovaDeck/releases).
 
-## 1. Herramientas de compilación de Microsoft (obligatorio)
+## 1. Herramientas de compilación de Microsoft
 
-Rust en Windows usa el enlazador de MSVC. Necesitas **Visual Studio Build Tools** (o
+Rust en Windows usa el enlazador de MSVC. Hace falta **Visual Studio Build Tools** (o
 Visual Studio Community) con:
 
-- Carga de trabajo **"Desarrollo para el escritorio con C++"**, o como mínimo:
-  - *MSVC v143 – VS 2022 C++ x64/x86 build tools (Latest)*
-  - *Windows 11 SDK*
+- *MSVC v143 – VS 2022 C++ x64/x86 build tools (Latest)*
+- *Windows 11 SDK* (también aporta `rc.exe`, que incrusta el icono y la versión en el
+  ejecutable)
 - Paquete de idioma **inglés** (lo pide rustup para que los mensajes del enlazador se
-  entiendan).
+  entiendan)
 
-Con winget (PowerShell como administrador), según la guía oficial de rustup:
+Con winget (PowerShell como administrador):
 
 ```powershell
-winget install --id Microsoft.VisualStudio.2022.Community --source winget --force --override "--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.22621 --addProductLang En-us"
+winget install --id Microsoft.VisualStudio.2022.BuildTools --source winget --override "--quiet --wait --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.22621 --addProductLang En-us"
 ```
 
-Si ya tienes Visual Studio instalado, abre el *Visual Studio Installer* → Modificar →
-marca "Desarrollo para el escritorio con C++".
+Si ya tienes Visual Studio, abre el *Visual Studio Installer* → Modificar → marca
+"Desarrollo para el escritorio con C++".
 
-> ⚠️ Es la parte que más se complica: si falta el SDK de Windows o MSVC, el error sale
-> al compilar (`link.exe not found` / `kernel32.lib`). Si lo ves, vuelve aquí.
+> Si falta el SDK de Windows o MSVC, el error sale al compilar (`link.exe not found`,
+> `kernel32.lib` o `rc.exe`). Si lo ves, vuelve a este paso.
 
-## 2. Rust (rustup)
+## 2. Rust
 
 ```powershell
 winget install --id Rustlang.Rustup
@@ -36,80 +36,48 @@ Cierra y abre la terminal, y comprueba:
 
 ```powershell
 rustup default stable-x86_64-pc-windows-msvc
-rustup update
-rustc --version
+rustup component add clippy rustfmt
 cargo --version
 ```
 
-Componentes útiles:
+## 3. Compilar
 
 ```powershell
-rustup component add clippy rustfmt rust-analyzer
+cargo build --release -p novadeck-app
 ```
 
-## 3. Editor
+El ejecutable queda en `target\release\novadeck.exe`: un solo archivo, sin dependencias
+que instalar.
 
-- **VS Code** con las extensiones:
-  - `rust-analyzer` (autocompletado, errores en vivo)
-  - **Slint** (resaltado y *vista previa en vivo* de los archivos `.slint`; muy útil
-    para diseñar la interfaz sin recompilar)
-  - `Even Better TOML` (para `Cargo.toml`)
-  - `CodeLLDB` (depurador)
-
-## 4. Herramientas de cargo recomendadas
+Antes de cada commit, todo limpio:
 
 ```powershell
-cargo install cargo-watch     # recompila/testea al guardar
-cargo install slint-viewer    # abre un .slint suelto para previsualizar
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-Opcionales:
+Los tests de protocolo y mezcla no necesitan el aparato: usan los volcados reales de
+`fixtures/`.
 
-```powershell
-cargo install cargo-bloat     # qué ocupa espacio en el .exe
-winget install Microsoft.Sysinternals.ProcessExplorer
-```
+## 4. Empaquetar una release
 
-## 5. Comprobación rápida
+1. Sube la versión en `Cargo.toml` (`[workspace.package] version`) y añade la entrada en
+   `CHANGELOG.md`.
+2. `cargo build --release -p novadeck-app`.
+3. Comprime en `NovaDeck-x.y.z.zip`: `novadeck.exe`, `LICENSE` y `README.md`.
+4. Publica la release en GitHub con la etiqueta `vx.y.z` y las notas del CHANGELOG.
 
-```powershell
-cargo new hola_slint
-cd hola_slint
-cargo add slint
-```
+## 5. Funcionamiento
 
-Reemplaza `src/main.rs` por:
-
-```rust
-slint::slint! {
-    export component App inherits Window {
-        title: "Hola Slint";
-        Text { text: "Funciona"; }
-    }
-}
-
-fn main() {
-    App::new().unwrap().run().unwrap();
-}
-```
-
-```powershell
-cargo run
-```
-
-Si se abre una ventana con "Funciona", el entorno está listo. La primera compilación de
-Slint tarda varios minutos; las siguientes son incrementales.
-
-## 6. Usar NovaDeck
-
-- Compilar: `cargo build --release -p novadeck-app` → `target\release\novadeck.exe`.
 - En release no abre consola. El log va a `%APPDATA%\NovaDeck\novadeck.log` (al pasar de
   1 MB, el anterior queda como `novadeck.old.log`). La configuración está en la misma
   carpeta (`novadeck.ini`).
-- Vive en la bandeja: la X oculta la ventana; clic derecho en el icono → **Salir** para
-  cerrarla de verdad (devuelve el volumen original a las apps y apaga el modo Sonar).
-- **Iniciar con Windows**: casilla del menú del clic derecho. Registra el ejecutable con
-  `--oculto` en `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (valor `NovaDeck`);
-  si el .exe cambia de sitio, la ruta se corrige sola al abrirlo.
-- Opciones: `--oculto` (arranca solo en la bandeja), `--segundos N` (cierre limpio
-  automático, para pruebas).
+- Vive en la bandeja: según Ajustes, la X oculta la ventana o cierra NovaDeck; clic
+  derecho en el icono → **Salir** para cerrarla del todo (devuelve el volumen original a
+  las apps y apaga el modo Sonar).
+- **Iniciar con Windows** registra el ejecutable con `--oculto` en
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (valor `NovaDeck`); si el `.exe`
+  cambia de sitio, la ruta se corrige sola al abrirlo.
+- Opciones: `--oculto` (arranca solo en la bandeja), `--salir` (cierra la abierta),
+  `--segundos N` (cierre limpio automático, para pruebas).
